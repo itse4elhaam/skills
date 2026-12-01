@@ -1,6 +1,7 @@
 ---
 name: linear-issue-recon
-description: Reconnaissance on a Linear issue: pull full context (description, comments, linked issues and PRs), explore the codebase, and produce an HTML dossier with a way-ahead recommendation.
+description: >-
+  Reconnaissance on a Linear issue: pull full context (description, comments, linked issues and PRs), explore the codebase, and produce an HTML dossier with a way-ahead recommendation.
 ---
 
 # Linear Issue Recon

@@ -1,5 +1,5 @@
 ---
-name: thread-cleanup
+name: skill-suggestion
 description: This is a very general skill and should be used whenever users mentions something that can be reused or is pivotal for the next/new sessions.
 ---
 
