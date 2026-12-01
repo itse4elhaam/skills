@@ -1,17 +1,24 @@
 ---
 name: thread-title
-description: Check the current thread title whenever a new user prompt arrives. Keep it aligned with active work, including a scope pivot or two work paths proceeding together.
+description: Must apply on every new user prompt. Check whether the current thread title still fits active work; if not, rename it using `NEW_NAME - EX: {OLD_NAME}`.
 ---
 
 # Thread title
 
-On each new user prompt, compare the current title with the work still underway. Read the prompt in context. A follow-up can refine the same task without changing its scope.
+Required on every new user prompt: compare the current title with the work still underway. Read the prompt in context. A follow-up can refine the same task without changing its scope.
 
 Keep the title when it still fits. Rename when the work pivots, the title describes obsolete work, or a second active path makes it incomplete. If both paths continue, name both. Drop a completed path when it no longer describes the thread's purpose.
 
-Use a few concrete words that someone can scan in the thread list. Name the work, not the conversation about it. Avoid vague titles like "Follow-up discussion", progress reports, and a history of earlier tasks. Do not rename for every small follow-up.
+When renaming, always use this exact format:
 
-For example, keep "Fix checkout retries" through a retry-test follow-up. If work shifts to invoice exports, use "Fix invoice exports". If both continue, use "Checkout retries and invoice exports".
+`NEW_NAME - EX: {OLD_NAME}`
+
+- `NEW_NAME`: a few concrete words that someone can scan in the thread list. Name the work, not the conversation about it. Avoid vague titles like "Follow-up discussion" or progress reports.
+- `{OLD_NAME}`: the previous active title. If the current title already ends with ` - EX: ...`, strip that suffix before using it as `{OLD_NAME}` so the title stays readable instead of chaining multiple `EX:` segments.
+
+Do not rename for every small follow-up.
+
+For example, keep `"Fix checkout retries"` through a retry-test follow-up. If work shifts to invoice exports, rename to `"Fix invoice exports - EX: Fix checkout retries"`. If both continue, rename to `"Checkout retries and invoice exports - EX: Fix checkout retries"`. If a later pivot moves from `"Fix invoice exports - EX: Fix checkout retries"` to billing webhooks, rename to `"Billing webhooks - EX: Fix invoice exports"`.
 
 ## Change the right thread
 
