@@ -1,6 +1,7 @@
 ---
 name: triage-proposed-change
-description: Triage a proposed code change before it is implemented: assign a risk level, estimate the fix size, and name the test debt (existing pins, required test changes, required new tests) plus the architectural and data-flow consequences. Use when a change is proposed and needs a go/no-go risk assessment before approval, when reviewing a PR or a plan, or when asked what a change would take to fix, test, or safely land.
+description: >-
+  Triage a proposed code change before it is implemented: assign a risk level, estimate the fix size, and name the test debt (existing pins, required test changes, required new tests) plus the architectural and data-flow consequences. Use when a change is proposed and needs a go/no-go risk assessment before approval, when reviewing a PR or a plan, or when asked what a change would take to fix, test, or safely land.
 ---
 
 # Triage a Proposed Change

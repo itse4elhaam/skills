@@ -1,6 +1,7 @@
 ---
 name: thread-title
-description: Must apply on every new user prompt. Check whether the current thread title still fits active work; if not, rename it using `NEW_NAME - EX: {OLD_NAME}`.
+description: >-
+  Must apply on every new user prompt. Check whether the current thread title still fits active work; if not, rename it using `NEW_NAME - EX: {OLD_NAME}`.
 ---
 
 # Thread title

@@ -1,6 +1,7 @@
 ---
 name: implementation-ownership
-description: Use when an agent has implemented a non-trivial change that needs an ownership decision before approval or handoff, or when the user says they do not understand an implementation ("I don't get what this does", "why did you do it this way"). Produces a decision-oriented review: the problem it solves, why this approach, the assumptions it leans on, its failure modes and how we would know, the smallest safe rollback, the understanding level, and one approval recommendation.
+description: >-
+  Use when an agent has implemented a non-trivial change that needs an ownership decision before approval or handoff, or when the user says they do not understand an implementation ("I don't get what this does", "why did you do it this way"). Produces a decision-oriented review: the problem it solves, why this approach, the assumptions it leans on, its failure modes and how we would know, the smallest safe rollback, the understanding level, and one approval recommendation.
 ---
 
 # Implementation Ownership
