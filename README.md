@@ -44,6 +44,7 @@ AI agent skills for code review, Git workflows, documentation, and structured da
 | **linear-issue-recon** | Pull full context from a Linear issue (description, comments, linked issues and PRs), explore the codebase, and produce an HTML dossier with a way-ahead recommendation. |
 | **upload-to-drive** | Upload to Google Drive with `rclone` instead of the MCP, and free local space by deleting only copies verified on Drive, after the user confirms. |
 | **subagent-retry** | Recover stuck or incomplete subagent work — extract output, assess completeness, then finish the remainder or fire a follow-up agent. User-invoked. |
+| **subagent-first** | Fan multi-part, cross-source, mechanical, and side-ask work out to parallel subagents, and route each to the model that fits it: Codex Sol for mechanical work, Claude Opus for engineering judgment, Gemini Neon for visual taste. Says when to stay single-context instead. |
 | **ship-via-worktree-pr** | Hand a task to a subagent in an isolated worktree that ships it as a PR and merges it when the user has authorized merging, then fast-forward local refs and bring the merged change into the current branch. |
 
 ## Installing from this repo
