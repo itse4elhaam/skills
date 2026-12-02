@@ -64,7 +64,7 @@ npx skills add itse4elhaam/skills --global --all --yes
 
 1. Create a new directory: `mkdir -p <skill-name>`
 2. Add `SKILL.md` with [frontmatter](https://github.com/mattpocock/skills). Model-invoked skills keep a trigger-oriented `description`. On runtimes that support user-only invocation, user-invoked skills set `disable-model-invocation: true`; OpenCode ignores that extension, so use its skill permissions when the distinction must be enforced there.
-3. Commit the skill. The pre-commit hook runs `scripts/sync-skills.sh`, which prunes cyclic symlinks (`ELOOP`) in `~/.agents/skills/` (which otherwise abort T3 Code's Antigravity `$` skill scan), symlinks each top-level directory containing `SKILL.md` from the primary repo checkout into `~/.agents/skills/` (repairing any worktree symlinks while preserving unrelated entries), and links Antigravity's global skill paths (`~/.gemini/config/skills` and each T3 Code Antigravity provider's `config/skills`) to `~/.agents/skills/`.
+3. Commit the skill. The pre-commit hook runs `scripts/sync-skills.sh`, which prunes cyclic symlinks (`ELOOP`) in `~/.agents/skills/`, symlinks each top-level directory containing `SKILL.md` from the primary repo checkout into `~/.agents/skills/` (repairing any worktree symlinks while preserving unrelated entries), and builds validated per-skill symlink farms in `~/.claude/skills/` and `~/.gemini/config/skills/` (migrating directory-level alias symlinks to real directories so installers like Composio CLI cannot self-clobber `~/.agents/skills/` into an `ELOOP` cycle).
 
 Enable the hook once per clone:
 
@@ -72,4 +72,18 @@ Enable the hook once per clone:
 git config --local core.hooksPath .githooks
 ```
 
-To sync links manually before committing or after adding a new Antigravity provider: `./scripts/sync-skills.sh`. In Antigravity, invoke user-only (`disable-model-invocation: true`) skills explicitly via `/<skill-name>`.
+To sync automatically whenever `~/.agents/skills/` changes (including third-party installs) and once on login, install the systemd user units from the primary checkout:
+
+```bash
+mkdir -p ~/.config/systemd/user
+ln -sfn "$HOME/workspace/coding/skills/scripts/systemd/skills-sync.path" ~/.config/systemd/user/skills-sync.path
+ln -sfn "$HOME/workspace/coding/skills/scripts/systemd/skills-sync.service" ~/.config/systemd/user/skills-sync.service
+systemctl --user daemon-reload
+systemctl --user enable --now skills-sync.path
+systemctl --user enable skills-sync.service
+systemctl --user start skills-sync.service
+```
+
+Note: T3 Code projects opened directly at `$HOME` still scan `<cwd>/.agents/skills` without the validated farm in between; an upstream `t3_feedback` bug has been filed so `discoverAntigravitySkills` skips non-`ENOENT` errors per entry.
+
+To sync manually: `./scripts/sync-skills.sh`. In Antigravity, invoke user-only (`disable-model-invocation: true`) skills explicitly via `/<skill-name>`.
