@@ -22,6 +22,11 @@ link_target_if_safe() {
     label=$3
 
     if [ -L "$link_path" ]; then
+        current_resolved=$(readlink -f "$link_path" 2>/dev/null || true)
+        expected_resolved=$(readlink -f "$expected_target" 2>/dev/null || true)
+        if [ -n "$current_resolved" ] && [ "$current_resolved" = "$expected_resolved" ]; then
+            return 0
+        fi
         current_target=$(readlink "$link_path" || true)
         if [ "$current_target" != "$expected_target" ]; then
             ln -sfn "$expected_target" "$link_path"
@@ -35,6 +40,31 @@ link_target_if_safe() {
         printf 'Warning: %s exists as a non-symlink; leaving untouched\n' "$link_path" >&2
     fi
 }
+
+# Remove cyclic symlinks (ELOOP) from a skills directory.
+# Third-party installers that write ~/.claude/skills/<name> -> ../../.agents/skills/<name>
+# create a self-referential loop when ~/.claude/skills is itself symlinked to ~/.agents/skills.
+# T3 Code's Antigravity skill scanner aborts the entire scan on any ELOOP entry.
+prune_cyclic_symlinks() {
+    target_dir=$1
+    [ -d "$target_dir" ] || return 0
+
+    for entry in "$target_dir"/* "$target_dir"/.[!.]* "$target_dir"/..?*; do
+        [ -L "$entry" ] || continue
+        [ ! -e "$entry" ] || continue
+        stat_err=$(LC_ALL=C stat -L "$entry" 2>&1 || true)
+        case "$stat_err" in
+            *"Too many levels of symbolic links"*)
+                old_target=$(readlink "$entry" || true)
+                rm -f "$entry"
+                printf 'Removed cyclic symlink: %s (was -> %s)\n' "$entry" "$old_target"
+                ;;
+        esac
+    done
+}
+
+# 0. Prune cyclic symlinks before syncing so clobbered repo skills can be re-linked cleanly.
+prune_cyclic_symlinks "$skills_dir"
 
 # 1. Link every top-level skill in this repo into ~/.agents/skills/.
 #    Repair symlinks pointing at ephemeral worktrees of this repo while
