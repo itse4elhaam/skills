@@ -1,0 +1,12 @@
+[Unit]
+Description=Sync validated per-skill symlinks into Claude and Antigravity skill farms
+
+[Service]
+Type=oneshot
+# Wait briefly so installers that mkdir ~/.agents/skills/<name> and then write
+# SKILL.md finish before validation runs.
+ExecStartPre=/bin/sleep 3
+ExecStart=%h/workspace/coding/skills/scripts/sync-skills.sh
+
+[Install]
+WantedBy=default.target

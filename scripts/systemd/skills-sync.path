@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch ~/.agents/skills for changes and sync agent skill farms
+
+[Path]
+PathChanged=%h/.agents/skills
+Unit=skills-sync.service
+
+[Install]
+WantedBy=default.target
