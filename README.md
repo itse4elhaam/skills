@@ -63,7 +63,7 @@ npx skills add itse4elhaam/skills --global --all --yes
 
 1. Create a new directory: `mkdir -p <skill-name>`
 2. Add `SKILL.md` with [frontmatter](https://github.com/mattpocock/skills). Model-invoked skills keep a trigger-oriented `description`. On runtimes that support user-only invocation, user-invoked skills set `disable-model-invocation: true`; OpenCode ignores that extension, so use its skill permissions when the distinction must be enforced there.
-3. Commit the skill. The pre-commit hook runs `scripts/sync-skills.sh`, which symlinks each top-level directory containing `SKILL.md` from the primary repo checkout into `~/.agents/skills/` (repairing any worktree symlinks while preserving unrelated entries) and links Antigravity's global skill paths (`~/.gemini/config/skills` and each T3 Code Antigravity provider's `config/skills`) to `~/.agents/skills/`.
+3. Commit the skill. The pre-commit hook runs `scripts/sync-skills.sh`, which prunes cyclic symlinks (`ELOOP`) in `~/.agents/skills/` (which otherwise abort T3 Code's Antigravity `$` skill scan), symlinks each top-level directory containing `SKILL.md` from the primary repo checkout into `~/.agents/skills/` (repairing any worktree symlinks while preserving unrelated entries), and links Antigravity's global skill paths (`~/.gemini/config/skills` and each T3 Code Antigravity provider's `config/skills`) to `~/.agents/skills/`.
 
 Enable the hook once per clone:
 
