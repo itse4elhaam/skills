@@ -1,12 +1,14 @@
 ---
 name: thread-title
 description: >-
-  Must apply on every new user prompt. Check whether the current thread title still fits active work; if not, rename it using `NEW_NAME - EX: {OLD_NAME}`.
+  Must apply on every follow-up user prompt; skip the first prompt of a thread. Check whether the current thread title still fits active work; if not, rename it using `NEW_NAME - EX: {OLD_NAME}`.
 ---
 
 # Thread title
 
-Required on every new user prompt: compare the current title with the work still underway. Read the prompt in context. A follow-up can refine the same task without changing its scope.
+Required on every follow-up user prompt. Skip the first prompt of a thread. The host generates the initial title then, so checking or renaming wastes tool calls and adds noise.
+
+Compare the current title with the work still underway. Read the prompt in context. A follow-up can refine the same task without changing its scope.
 
 Keep the title when it still fits. Rename when the work pivots, the title describes obsolete work, or a second active path makes it incomplete. If both paths continue, name both. Drop a completed path when it no longer describes the thread's purpose.
 
@@ -31,4 +33,4 @@ A subagent may share its parent's host thread. Do not retitle that thread around
 
 Check the rename result before claiming success. If the result is uncertain, read the current title before retrying. If the title, current identity, or rename capability is unavailable, leave it unchanged and briefly state the limitation when a rename is needed. Never invent a tool or claim a rename that did not happen.
 
-This skill requests a check on every prompt. Automatic skill selection does not guarantee a runtime hook or execution on every turn. Do not add hooks or global settings to compensate unless the user asks.
+This skill requests a check on every follow-up prompt. Automatic skill selection does not guarantee a runtime hook or execution on every turn. Do not add hooks or global settings to compensate unless the user asks.
