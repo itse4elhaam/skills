@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Explainer Video · Scene Player</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --bg: #FAF9F5;
+    --surface: #FFFFFF;
+    --subtle: #F2EFE8;
+    --ink: #16181D;
+    --ink2: #4B505C;
+    --ink3: #7D8391;
+    --border: #E4E0D6;
+    --good: #15803D;
+    --good-bg: #EBF9F0;
+    --bad: #B91C1C;
+    --bad-bg: #FDF0F0;
+    --warn: #B45309;
+    --warn-bg: #FEF7E6;
+    --accent: #C2410C;
+    --serif: "Newsreader", Georgia, serif;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .canvas {
+    position: relative;
+    width: 1920px;
+    height: 1080px;
+    background:
+      radial-gradient(circle at 85% 12%, rgba(194, 65, 12, 0.045), transparent 42%),
+      radial-gradient(circle at 12% 88%, rgba(21, 128, 61, 0.04), transparent 40%),
+      var(--bg);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .progress-rail {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 6px;
+    background: var(--border);
+    z-index: 50;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+  }
+
+  .header {
+    height: 86px;
+    padding: 20px 88px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .brand-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+  .chapters {
+    display: flex;
+    gap: 8px;
+    flex-wrap: nowrap;
+  }
+  .chap-pill {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 500;
+    padding: 7px 13px;
+    border-radius: 99px;
+    color: var(--ink3);
+    background: transparent;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .chap-pill.active {
+    background: var(--ink);
+    color: #FFFFFF;
+  }
+  .chap-pill.done {
+    color: var(--ink2);
+    border-color: var(--border);
+  }
+  .timer {
+    font-family: var(--mono);
+    font-size: 15px;
+    color: var(--ink3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .stage {
+    flex: 1;
+    padding: 46px 88px 28px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+
+  .caption-bar {
+    height: 92px;
+    padding: 0 88px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .caption-pill {
+    background: rgba(22, 24, 29, 0.92);
+    color: #F8F9FA;
+    font-size: 22px;
+    font-weight: 500;
+    line-height: 1.35;
+    padding: 13px 28px;
+    border-radius: 12px;
+    max-width: 1560px;
+    text-align: center;
+    letter-spacing: -0.01em;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  }
+  .caption-pill:empty { display: none; }
+
+  .kicker {
+    font-family: var(--mono);
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 14px;
+  }
+  .h-hero {
+    font-family: var(--serif);
+    font-size: 74px;
+    font-weight: 500;
+    line-height: 1.07;
+    letter-spacing: -0.028em;
+    color: var(--ink);
+  }
+  .h-sec {
+    font-family: var(--serif);
+    font-size: 52px;
+    font-weight: 500;
+    line-height: 1.12;
+    letter-spacing: -0.022em;
+    color: var(--ink);
+  }
+  .sub-lead {
+    font-size: 24px;
+    color: var(--ink2);
+    line-height: 1.5;
+    margin-top: 14px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 30px 34px;
+    box-shadow: 0 2px 10px rgba(22, 24, 29, 0.04);
+  }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .good { color: var(--good); }
+  .bad { color: var(--bad); }
+  .warn { color: var(--warn); }
+  .accent { color: var(--accent); }
+  .muted { color: var(--ink2); }
+  .faint { color: var(--ink3); }
+
+  /* Emphasis choreography states */
+  .is-focused {
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 4px rgba(194, 65, 12, 0.16), 0 12px 28px rgba(22, 24, 29, 0.09) !important;
+    transform: translateY(-3px);
+  }
+  .is-focused-good {
+    border-color: var(--good) !important;
+    box-shadow: 0 0 0 4px rgba(21, 128, 61, 0.16), 0 12px 28px rgba(22, 24, 29, 0.09) !important;
+    transform: translateY(-3px);
+  }
+  .is-focused-bad {
+    border-color: var(--bad) !important;
+    box-shadow: 0 0 0 4px rgba(185, 28, 28, 0.16), 0 12px 28px rgba(22, 24, 29, 0.09) !important;
+    transform: translateY(-3px);
+  }
+  .is-dimmed {
+    opacity: 0.40 !important;
+    filter: saturate(0.7);
+  }
+  .callout-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 14px;
+    border-radius: 99px;
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 700;
+    background: var(--ink);
+    color: #FFFFFF;
+  }
+
+  .g2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 28px; }
+  .g3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+  .g4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; }
+  .g5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 20px; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="progress-rail"><div class="progress-fill" id="progFill"></div></div>
+  <div class="header">
+    <div class="brand"><div class="brand-dot"></div><span id="brandText">Explainer</span></div>
+    <div class="chapters" id="chapBar"></div>
+    <div class="timer" id="timerEl">00:00 / 00:00</div>
+  </div>
+  <div class="stage" id="stage"></div>
+  <div class="caption-bar">
+    <div class="caption-pill" id="captionEl"></div>
+  </div>
+</div>
+
+<script>
+let MANIFEST = null;
+
+function clamp(v, a = 0, b = 1) { return Math.max(a, Math.min(b, v)); }
+function easeOut(t) { t = clamp(t); return 1 - Math.pow(1 - t, 3); }
+function easeBack(t) { t = clamp(t); const c1 = 1.4, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); }
+function rev(p, start, dur = 0.14) { return easeOut((p - start) / dur); }
+function animStyle(v, y = 26) { return `opacity:${v.toFixed(3)};transform:translateY(${((1 - v) * y).toFixed(1)}px)`; }
+
+function fmtTime(s) {
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+
+function kickerFor(sc, label) {
+  const num = sc.number || String(sc.index + 1).padStart(2, "0");
+  return `${num} · ${label}`;
+}
+
+function activeBeat(sc, t) {
+  const beats = sc.beats && sc.beats.length ? sc.beats : [{
+    index: 0, id: "main", text: sc.text,
+    start: sc.start, voice_start: sc.voice_start, voice_end: sc.voice_end, end: sc.end,
+    duration: sc.duration,
+  }];
+  let cur = beats[beats.length - 1];
+  for (const b of beats) {
+    if (t < b.end) { cur = b; break; }
+  }
+  const dur = Math.max(0.05, cur.end - cur.start);
+  const vDur = Math.max(0.05, cur.voice_end - cur.voice_start);
+  return {
+    ...cur,
+    progress: clamp((t - cur.start) / dur),
+    voiceProgress: clamp((t - cur.voice_start) / vDur),
+    inPause: t < cur.voice_start,
+  };
+}
+
+function beatRev(sc, beatIdx, t, durSec = 0.45) {
+  const beats = sc.beats || [];
+  const b = beats[beatIdx];
+  if (!b) return 1;
+  const triggerT = beatIdx === 0 ? sc.start : b.voice_start;
+  return easeOut((t - triggerT) / Math.max(0.05, durSec));
+}
+
+function focusClass(activeIdx, itemIdx, variant = "accent") {
+  if (activeIdx === null || activeIdx === undefined) return "";
+  if (Array.isArray(activeIdx)) {
+    if (activeIdx.includes(itemIdx)) {
+      return variant === "good" ? "is-focused-good" : (variant === "bad" ? "is-focused-bad" : "is-focused");
+    }
+    return "is-dimmed";
+  }
+  if (activeIdx === itemIdx) {
+    return variant === "good" ? "is-focused-good" : (variant === "bad" ? "is-focused-bad" : "is-focused");
+  }
+  return "is-dimmed";
+}
+
+function getCaptionSlice(sc, t) {
+  const beats = sc.beats && sc.beats.length ? sc.beats : null;
+  if (!beats) {
+    const words = (sc.text || "").trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return "";
+    const vDur = Math.max(0.5, sc.voice_end - sc.voice_start);
+    const vp = clamp((t - sc.voice_start) / vDur, 0, 0.999);
+    const chunkSize = 14;
+    const totalChunks = Math.ceil(words.length / chunkSize);
+    const ci = Math.min(totalChunks - 1, Math.floor(vp * totalChunks));
+    return words.slice(ci * chunkSize, (ci + 1) * chunkSize).join(" ");
+  }
+
+  let cur = beats[beats.length - 1];
+  for (let i = 0; i < beats.length; i++) {
+    const b = beats[i];
+    if (t < b.end) {
+      // During a deliberate pre-punchline pause, hold the previous beat's tail or stay clean
+      if (t < b.voice_start && i > 0) {
+        cur = beats[i - 1];
+      } else {
+        cur = b;
+      }
+      break;
+    }
+  }
+  const words = (cur.text || "").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return "";
+  const vDur = Math.max(0.35, cur.voice_end - cur.voice_start);
+  const vp = clamp((t - cur.voice_start) / vDur, 0, 0.999);
+  const chunkSize = 14;
+  const totalChunks = Math.ceil(words.length / chunkSize);
+  const ci = Math.min(totalChunks - 1, Math.floor(vp * totalChunks));
+  return words.slice(ci * chunkSize, (ci + 1) * chunkSize).join(" ");
+}
+
+// Replace RENDERERS with one function per scene id from scenes.json:
+// RENDERERS[sceneId] = (p, sc, t) => `...html...`
+const RENDERERS = {
+  s1_verdict(p, sc, t) {
+    const h = beatRev(sc, 0, t, 0.45);
+    const b1 = beatRev(sc, 1, t, 0.45);
+    const cur = activeBeat(sc, t);
+    const focus = cur.index === 1 ? 0 : null;
+    return `
+      <div style="display:flex;flex-direction:column;gap:36px">
+        <div style="${animStyle(h, 28)}">
+          <div class="kicker">${kickerFor(sc, sc.title || "Overview")}</div>
+          <div class="h-hero">Replace this starter scene with your <span class="accent">custom visual</span>.</div>
+          <div class="sub-lead" style="max-width:1260px">${sc.text}</div>
+        </div>
+        <div class="g2">
+          <div class="card ${focusClass(focus, 0, "accent")}" style="${animStyle(b1, 26)}">
+            <div class="mono accent" style="font-size:14px;font-weight:700">PRIMARY SIGNAL</div>
+            <div class="mono" style="font-size:56px;font-weight:700;margin-top:8px">100%</div>
+            <div style="font-size:18px;color:var(--ink2);margin-top:8px">Spotlighted when beat 2 speaks.</div>
+          </div>
+          <div class="card ${focusClass(focus, 1)}" style="${animStyle(b1, 26)}">
+            <div class="mono faint" style="font-size:14px;font-weight:700">CONTEXT</div>
+            <div class="mono muted" style="font-size:56px;font-weight:700;margin-top:8px">01</div>
+            <div style="font-size:18px;color:var(--ink2);margin-top:8px">Dims smoothly while the primary signal holds focus.</div>
+          </div>
+        </div>
+      </div>
+    `;
+  },
+};
+
+window.initVideo = function(manifest) {
+  MANIFEST = manifest;
+  const brand = [manifest.title, manifest.subtitle].filter(Boolean).join(" · ");
+  document.getElementById("brandText").textContent = brand || "Explainer";
+  document.getElementById("chapBar").innerHTML = manifest.scenes
+    .map((s, i) => {
+      const num = s.number || String(i + 1).padStart(2, "0");
+      const label = s.chapter || s.title || `Scene ${num}`;
+      return `<div class="chap-pill" id="cp${i}">${num} ${label}</div>`;
+    })
+    .join("");
+  window.renderAt(0);
+};
+
+window.renderAt = function(t) {
+  if (!MANIFEST) return;
+  const total = MANIFEST.total_duration;
+  const pct = clamp(t / Math.max(0.1, total)) * 100;
+  document.getElementById("progFill").style.width = pct.toFixed(3) + "%";
+  document.getElementById("timerEl").textContent = `${fmtTime(t)} / ${fmtTime(total)}`;
+
+  let sc = MANIFEST.scenes[MANIFEST.scenes.length - 1];
+  for (const s of MANIFEST.scenes) {
+    if (t < s.end) { sc = s; break; }
+  }
+
+  for (let i = 0; i < MANIFEST.scenes.length; i++) {
+    const el = document.getElementById("cp" + i);
+    if (el) {
+      el.className = "chap-pill" + (i === sc.index ? " active" : (i < sc.index ? " done" : ""));
+    }
+  }
+
+  const localP = clamp((t - sc.start) / Math.max(0.1, sc.duration));
+  const stage = document.getElementById("stage");
+  let fade = 1;
+  if (sc.index < MANIFEST.scenes.length - 1 && (sc.end - t) < 0.22) {
+    fade = clamp((sc.end - t) / 0.22);
+  }
+  stage.style.opacity = fade.toFixed(3);
+
+  const fn = RENDERERS[sc.id] || Object.values(RENDERERS)[sc.index];
+  if (!fn) {
+    throw new Error(`Missing scene renderer for id="${sc.id}" (index=${sc.index})`);
+  }
+  stage.innerHTML = fn(localP, sc, t);
+  document.getElementById("captionEl").textContent = getCaptionSlice(sc, t);
+};
+</script>
+</body>
+</html>
