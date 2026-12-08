@@ -20,34 +20,7 @@ Frame rules enforced by `html_render`:
 
 ### Standalone HTML (opened from disk or Postplan)
 
-When the document opens outside T3 Code (where host tokens do not exist), define the same token names once on `:root` with a `@media (prefers-color-scheme: dark)` block, set `background: var(--background)` on `body`, and center `.doc` (`max-width: 704px; margin: 0 auto; padding: 32px 20px 64px`):
-
-```css
-:root {
-  color-scheme: light dark;
-  --background: #ffffff;
-  --foreground: #141414;
-  --muted: #f4f4f5;
-  --muted-foreground: #66666e;
-  --border: #e4e4e7;
-  --success: #15803d;
-  --destructive: #dc2626;
-  --radius: 10px;
-  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0d0d0f;
-    --foreground: #f4f4f5;
-    --muted: #18181b;
-    --muted-foreground: #a1a1aa;
-    --border: #27272a;
-    --success: #4ade80;
-    --destructive: #f87171;
-  }
-}
-```
+Do not use the narrow `704px` borderless inline layout for full-browser or Postplan pages. Use [standalone.md](standalone.md) instead.
 
 ## Typography and chapter rhythm
 

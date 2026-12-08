@@ -4,14 +4,14 @@ Load the section named by `SKILL.md` only when that step is active.
 
 ## Page requirements
 
-These keep the dossier working wherever it opens. The look comes from html-taste and the dossier's content.
+These keep the dossier working wherever it opens. Use [editorial-html/references/standalone.md](../editorial-html/references/standalone.md) as the default visual system for full-browser dossiers, paired with `html-taste` for composition.
 
-- Dependencies: inline all CSS and JavaScript; load no fonts or scripts from the network.
-- Themes: readable in light and dark. Define colours once as CSS variables and redefine them under `prefers-color-scheme`.
+- Dependencies: inline all CSS and JavaScript; load no external scripts. Google Fonts (`Newsreader`, `Inter`, `JetBrains Mono`) are allowed with clean system fallbacks (`Georgia, serif`, system sans, `ui-monospace`) so offline files remain legible.
+- Themes: warm paper light (`#FAF9F5`) and soft charcoal dark (`#121215`) via CSS variables, switched with `data-theme` and a visible toggle (avoid pure `#000` / `#fff`).
 - Structure: semantic landmarks and ordered headings, with a stable `id` on every `h2` and `h3`; tables only for tabular data.
 - Links: distinguishable without color alone.
-- Print: readable on white paper, with external URLs shown.
-- Text size floors: body text minimum effective rendered size 18px; secondary, label, and metadata text minimum 14px. When a control's text would fall below the minimum, enlarge the control rather than shrinking the text.
+- Print: readable on white paper, with chrome hidden and external URLs shown.
+- Text size floors: body text minimum `16px`; metadata, labels, and mono tags minimum `12px` (`14px` for interactive controls). When a control's text would fall below the floor, enlarge the control rather than shrinking the text.
 - Narrow widths: no page-level horizontal overflow at 375px or at 200% zoom. Inline SVG scales with `viewBox`, so a wide diagram shrinks its labels on a phone; keep labels at 14px or larger at 375px by laying the diagram out vertically or letting it scroll inside its own container. Wide tables scroll inside their container too.
 - Focus and motion: visible keyboard focus, and no animation under `prefers-reduced-motion`.
 
