@@ -1,6 +1,6 @@
 ---
 name: subagent-first
-description: Fan work out to parallel subagents and route each one to the model that fits it. Use when a message has several independent parts, research spans separate directories or sources, the work is mechanical bulk, or the user adds a side ask mid-chat.
+description: Fan work out to parallel subagents and route each one to the model that fits it. Use when a message has several independent parts, research spans separate directories or sources, the work is mechanical bulk, the user asks for speed or sets a tight deadline, or a side ask arrives mid-chat.
 ---
 
 # Subagent first
@@ -23,11 +23,20 @@ Split the message into independent parts and give each part its own subagent, al
 - several distinct tasks or components
 - research across separate directories, repos, or sources
 - mechanical work that splits into batches
+- a tight deadline or request to move faster
 - a side ask added to the chat
 
 Work on what needs you while they run. Check each result against the code or output before you report it. A subagent's summary is a claim until you verify it.
 
 Done when every independent part has its own agent or a stated reason to stay in your context.
+
+## Under clock pressure
+
+Answer speed requests and tight deadlines by parallelizing execution with subagents and batched reads or builds. Keep full research depth and carry those findings into the build, never cutting research or abandoning findings to beat the clock.
+
+Research is load-bearing. Spend most of the time budget on research when needed to pick the right direction. Spending 9 of 10 minutes on research beats 1 minute of shallow research followed by 9 minutes building the wrong thing.
+
+If thorough research and solid execution still will not fit inside the stated clock after parallelizing, say so early instead of quietly lowering craft.
 
 ## Route by work type
 
