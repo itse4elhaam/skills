@@ -27,7 +27,7 @@ AI agent skills for code review, Git workflows, documentation, and structured da
 | **readable-html-dossier** | Visual-first HTML reports: the answer up front, a diagram or table for every point, captions instead of essays, evidence one click away. |
 | **show-me** | Deliver explanations as inline HTML in T3 Code, with text-based fallbacks. |
 | **html-taste** | Develop or refine the visual design of an HTML artifact using its subject, audience, and references. |
-| **editorial-html** | Build borderless, theme-native editorial HTML documents (plans, audits, deep-dives, strategy briefs) with reading prose, hairline rows, and adjacent interactive visuals. |
+| **editorial-html** | Build editorial HTML documents (plans, audits, decision boards, deep-dives, strategy briefs): borderless host-theme layout for inline T3 Code renders and a warm paper editorial-app system for standalone browser and Postplan pages. |
 | **explainer-video** | Create voiced 1080p warm-paper editorial motion-graphics explainer videos from reports, Postplans, or dossiers, with beat-synced spotlight emphasis, mastered neural narration, stills QA, and fast parallel rendering across ~80-85% CPU with responsiveness headroom. |
 | **visual-grilling** | Draw each round of a grilling session as a board rendered inline in T3 Code. Every question gets a card with its context drawn, the options side by side, and a name for each option that you can say aloud. Reads dictated answers by sound and shows what it heard on the next board. |
 | **html-feedback** | Keep feedback on HTML artifacts inside the document, on a path the current agent is verified to read. |
