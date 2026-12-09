@@ -5,7 +5,9 @@ description: Use when the user asks for an explanation. In T3 Code, deliver it a
 
 Honor the user's requested format. Otherwise, in T3 Code, explain the topic in self-contained HTML and show it in the thread.
 
-Pass the HTML or its absolute path to `html_preview`. Check the preview, then call `html_render` with the same source and the reported `contentHeight`. Keep the accompanying reply brief.
+Before writing inline HTML, read `html-taste` for composition and `editorial-html` for the borderless host-theme layout, typography, and monochrome rules.
+
+Verify the page with `html_preview`, fix any layout or contrast defects, then call `html_render` with the same source and the reported `contentHeight`. Keep the accompanying reply brief.
 
 ## Compact fallbacks
 

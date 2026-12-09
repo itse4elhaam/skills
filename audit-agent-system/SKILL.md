@@ -52,5 +52,5 @@ Deliver two artifacts together:
 
 ### Output format
 
-- **In T3 Code:** render as self-contained inline HTML via `show-me` (`html_preview`, then `html_render` with the reported `contentHeight`). Include a clean inline SVG state chart (or Mermaid `stateDiagram-v2`) plus the structured findings table. Keep the accompanying chat message brief.
+- **In T3 Code:** read `html-taste` and `editorial-html`, then render as self-contained inline HTML via `show-me` (`html_preview`, then `html_render` with the reported `contentHeight`). Include a clean inline SVG state chart and structured findings following `editorial-html`. Keep the accompanying chat message brief.
 - **Outside T3 Code (or when inline HTML is unavailable):** emit a Mermaid `stateDiagram-v2` code block followed by a concise Markdown findings table.
