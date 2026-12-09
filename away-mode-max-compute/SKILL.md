@@ -1,0 +1,53 @@
+---
+name: away-mode-max-compute
+description: Auto-detect when Elhaam is away from the laptop (screen locked, display off, phone prompt, idle keyboard, or Nightwatch awake) and switch heavy jobs from 50% CPU / 70% RAM caps to full max-compute local parallelism or Google Colab GPUs. Use before throttling any heavy compute, build, render, transcription, or batch job.
+---
+
+# Away-mode max compute
+
+When Elhaam is away from the desk, do not let heavy work crawl under interactive 50% CPU / 70% RAM caps. Use the machine's full headroom or Google Colab GPUs so results land fast, without cutting depth or quality.
+
+## Check presence first
+
+Run the read-only detector before choosing a compute budget:
+
+```bash
+python3 ~/.agents/skills/away-mode-max-compute/scripts/detect_away.py --short
+```
+
+Add `--exit-code` for shell branching (exits `0` only when max-compute is safe and active), or omit `--short` for full JSON telemetry.
+
+Act on `recommended=...`:
+
+- `recommended=max_compute` (away and guardrails clear): run under the max-compute rules below.
+- `recommended=capped` (at desk, screen unlocked with recent keyboard/mouse/dictation input, or probes unreadable): follow `laptop-compute-caps` (`50%` CPU, `70%` RAM).
+- `recommended=throttled_away` (away, but a thermal, disk, or battery guardrail is tripped): stay throttled locally until the reported block clears, or offload to Google Colab.
+
+## Max-compute rules
+
+1. **Use full local parallelism.** Scale threads and worker pools up to `nproc` (90 to 100% CPU, up to 85% RAM, `MemorySwapMax=0` so jobs never thrash swap). Fan out independent work across parallel workers or subagents instead of serializing it.
+2. **Keep Nightwatch's thermal safety net wired.** Run heavy local jobs inside a `capped-*.scope` systemd user unit (for example `systemd-run --user --scope --collect --unit="capped-max-$$" -p MemoryMax=... -p MemorySwapMax=0 -- ...`, or `capped.sh` when its unattended mode is active). Nightwatch watches `capped-*.scope` units and soft-pauses (`SIGSTOP` / `SIGCONT`) them on heat instead of hard-killing random processes.
+3. **Use Google Colab GPUs when faster.** For GPU-bound work (ML inference or training, batch Whisper transcription, embeddings, image/video models, or parallel sweeps), use the `colab` CLI (`~/.local/bin/colab`) with `L4` or `G4` GPUs, including parallel runtimes when jobs split cleanly. Never wake `boxes.dev`, and do not use Agent 37 without Elhaam's explicit approval for that specific run.
+4. **Never cut quality for speed.** Get speed from full hardware utilization, parallelism, and GPUs. Take the time needed for thorough research, full test runs, and careful verification.
+5. **Re-check between stages.** On multi-stage or long-running work, re-run `detect_away.py --short` between stages. If Elhaam returns to the desk and unlocks the laptop, drop back to `laptop-compute-caps` right away.
+
+## Hard guardrails
+
+These limits apply even in max-compute mode:
+
+- **Thermals:** Respect Nightwatch's soft ceilings of CPU `< 88 C`, NVMe composite `< 63 C`, and NVMe controller `< 85 C` (Nightwatch hard-kills on sustained `96 C` CPU / `68 C` NVMe). Step down workers or pause to cool if sensors hit the soft ceiling.
+- **Disk:** Keep at least `10 GiB` free on `/`.
+- **Battery:** Do not run max-compute on battery at or below `20%` charge.
+- **Accessibility:** Never enable, start, or modify Orca, screen readers, speech-dispatcher, or desktop accessibility settings.
+
+## What the detector checks
+
+`scripts/detect_away.py` is stdlib-only and strictly read-only. It combines five host signals:
+
+- **Screen lock:** GNOME `org.gnome.ScreenSaver.GetActive` and `loginctl` `LockedHint` on the local graphical session.
+- **Display power:** GNOME `Mutter.DisplayConfig` `PowerSaveMode`, connected DRM output `dpms` files, and backlight `actual_brightness` / `bl_power` (an external monitor with `dpms=On` overrides a closed laptop lid).
+- **Local input idle:** `org.gnome.Mutter.IdleMonitor.GetIdletime`. Idle `>= 120 s` without local dictation signals a remote or phone prompt even before the lock timeout fires.
+- **Local mic and dictation:** `pactl` active capture streams / running non-monitor sources and the `mtime` of `~/.local/share/desktop-dictation/history.json` (never reads transcript text). Active mic capture or dictation within `90 s` while unlocked keeps the machine in `at_desk` mode.
+- **Nightwatch awake state:** `${XDG_RUNTIME_DIR}/nightwatch-awake` with a live PID check, paired with idle `>= 60 s`.
+
+If every presence probe fails (for example inside a headless container without a session bus), the detector fails safe to `capped`.
