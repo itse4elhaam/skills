@@ -5,6 +5,14 @@ description: Laptop compute caps - keep Elhaam's workstation at or under 50% CPU
 
 # Laptop compute caps
 
+Before throttling a heavy job, check whether Elhaam is away from the desk:
+
+```bash
+python3 ~/.agents/skills/away-mode-max-compute/scripts/detect_away.py --short
+```
+
+If it prints `recommended=max_compute` (screen locked, display off, idle phone prompt, or Nightwatch awake with healthy thermals and disk), switch to `away-mode-max-compute` instead of holding the 50% CPU / 70% RAM cap. Stay under the caps below whenever he is at the desk (`recommended=capped`) or a guardrail blocks max compute (`recommended=throttled_away`).
+
 Light tasks such as ffprobe, stream copies, git and small scripts can run directly. Run heavy local jobs through [the capped launcher](scripts/capped.sh).
 
 Remote compute is off by default. Only use Agent 37 with Elhaam's explicit permission for the specific run, including jobs on an already-running instance. A setup request or approval for a previous run does not grant permission for the next. Never launch or wake boxes.dev.
