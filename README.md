@@ -11,6 +11,7 @@ AI agent skills for code review, Git workflows, documentation, and structured da
 | Skill | Description |
 |---|---|
 | **audit-agent-system** | Audit a codebase or agent setup's entry files, rules, skills, hooks, and prose routing. Maps the routing state machine as a state chart and reports dead routes, conflicting triggers, missing fallbacks, loops, and contradictions. |
+| **find-culprit** | Trace one agent decision (a rejected item, a label, a sentence, a tool or model choice, a skipped step) back to what in the system caused it. Returns a causal chain with `path:line@sha` evidence that separates instructions, code, data and model discretion, lists masked causes and instruction conflicts, and names the smallest verified change that would flip the decision. |
 | **council** | Convene available reviewers to independently challenge the work, verify findings, and re-review fixes. |
 | **debate** | Debate an architectural or other costly-to-reverse decision so the agent does not just agree. Lays out the real options with sourced positions from named practitioners, argues against your favourite with evidence, moves an objection only on a new fact or argument, and says plainly when your option survives. Ends when you decide. |
 | **check-windows-and-doors** | Map what an application exposes to outside callers, by product feature. Inspect the sections you choose within a stated time, and give each opening a verdict of closed, open, or can't tell, with a break-in story for every finding. |
