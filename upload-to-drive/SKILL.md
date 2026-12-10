@@ -1,18 +1,16 @@
 ---
 name: upload-to-drive
-description: whenever the user asks to clear up local space or move something to Google Drive, use this
+description: Use whenever the user asks to read, list, download, upload, or move files on Google Drive, or clear up local space via rclone.
 ---
 
 # Upload to Drive
 
-Use `rclone` for Google Drive uploads instead of the Google Drive MCP. Start with `rclone --help` and `rclone <command> --help`.
+Use `rclone` for Google Drive reads and uploads instead of the Google Drive MCP. Start with `rclone --help` and `rclone <command> --help`.
 
 ## Remotes
 
 - `gdrive:` is the user's whole Google Drive.
 - `content:` is an alias for Drive's Content folder, where media usually goes. See its folders with `rclone lsf content: --dirs-only`.
-
-Every call prints a NOTICE saying rclone's shared Drive client_id is being retired in 2026. Tell the user once per session and link https://rclone.org/drive/#making-your-own-client-id.
 
 ## Calls
 

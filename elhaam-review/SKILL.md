@@ -30,6 +30,7 @@ Every hunk answers "why is this here?" Ask about whatever the PR and issue leave
 
 - Removal: the replacement exists first, and its consumers move in the same change. Docs, guides, and tests count.
 - Scope: one concern per PR. Flag unrelated commits, a stale base, or the wrong target branch before line comments.
+- A new abstraction passes the deletion test, and a new seam names its second adapter.
 - Commented-out code and dead branches are deleted, not kept.
 
 ### 1. Fits the codebase
@@ -37,7 +38,7 @@ Every hunk answers "why is this here?" Ask about whatever the PR and issue leave
 - Reuse the existing helper (`tryCatch`, `safeParse`, the shared fetcher, formatters, query helpers). If none exists and the operation repeats, create one generic helper and use it everywhere.
 - Shared concepts live where the repo keeps them: types, constants under one object, enums.
 - **Single source of truth.** Give shared policy one owner and check that real callers use it. Share meaning, not values that happen to be equal.
-- A new pattern needs a stated reason; otherwise align with the local one.
+- A new pattern needs a stated reason; otherwise align with the local one. A local pattern that is itself a finding is not precedent to copy.
 - Name good patterns so the author repeats them.
 
 ### 2. Reads like English
@@ -48,7 +49,7 @@ Before suggesting a simpler shape, name the behavior, edge cases, auth, UX, and 
 - One-level ternaries at most; past that, use a map, a function, or a component with a guard.
 - Extract a named variable or function where logic stops reading like a sentence. Use full words in names.
 - Keep private helpers and components in the file that uses them. Keep comments that explain constraints or reasons.
-- Check branch count (cyclomatic complexity) against the repo's lint limit. Simplify decisions, not just length.
+- Complexity that is branchy and untested is the finding. Check branch count (cyclomatic complexity) against the repo's lint limit, and ask for tests or a deeper seam rather than a file split.
 - A generic utility only when the operations share a shape.
 - Assumptions are explicit, not hidden in branches or magic strings: tenant scope, ordering, data shape, flags, retries, time zones, nullability.
 - The next engineer adds one more case in one place, without copying fragile code.
@@ -91,6 +92,7 @@ Look across hunks. Hunks that are fine alone can add up to N+1 queries or repeat
 
 Prevention closes the review. Every repeatable finding gets a durable control (a test, a lint or type rule, a shared helper, a line in `AGENTS.md`, or a skill update) and names what would prove it works.
 
+- Pick the strongest control that fits: type or compiler check, lint or static rule, test, shared helper, then prose. Prose is for what nothing can check.
 - If an existing rule should have caught it, check why it did not: discovery, configuration, coverage, or not running.
 - Put the control at the shared boundary so the next caller is protected. Group symptoms by cause; leave unrelated cleanup as a follow-up.
 - For a new or cited control, show one violating case fails and one legitimate case passes. Say whether it is documented, runnable locally, running in CI, or required before merge.
