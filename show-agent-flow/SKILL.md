@@ -1,9 +1,9 @@
 ---
-name: audit-agent-system
+name: show-agent-flow
 description: Audit a codebase or agent setup's entry files, rules, skills, hooks, and prose routing. Maps the routing state machine as a state chart and reports dead routes, conflicting triggers, missing fallbacks, loops, and contradictions.
 ---
 
-# Audit agent system
+# Show agent flow
 
 Map how an incoming user request routes through a codebase or agent setup, visualize the full routing state machine as a state chart, and surface concrete routing defects with file and line citations.
 

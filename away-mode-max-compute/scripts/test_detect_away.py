@@ -38,6 +38,8 @@ class EvaluateAwayStateTests(unittest.TestCase):
         res = da.evaluate_away_state(**_base_inputs())
         self.assertFalse(res["away"])
         self.assertEqual(res["mode"], "at_desk")
+        self.assertEqual(res["tier"], "capped_50")
+        self.assertEqual(res["cpu_pct_budget"], 50)
         self.assertEqual(res["recommended_mode"], "capped")
         self.assertFalse(res["max_compute_allowed"])
         self.assertEqual(res["recommended_budget"]["cpus"], 10)
@@ -48,60 +50,67 @@ class EvaluateAwayStateTests(unittest.TestCase):
             **_base_inputs(screensaver_locked=True, loginctl_locked=True, displays_off=True, idle_seconds=300.0)
         )
         self.assertTrue(res["away"])
+        self.assertEqual(res["tier"], "max_100")
+        self.assertEqual(res["cpu_pct_budget"], 100)
         self.assertEqual(res["recommended_mode"], "max_compute")
         self.assertTrue(res["max_compute_allowed"])
         self.assertEqual(res["recommended_budget"]["cpus"], 20)
         self.assertEqual(res["recommended_budget"]["ram_cap_pct"], 85)
         self.assertIn("screen_locked", res["reasons"])
 
-    def test_phone_prompt_high_idle_before_lock(self):
-        res = da.evaluate_away_state(
-            **_base_inputs(screensaver_locked=False, displays_off=False, idle_seconds=185.0)
+    def test_progressive_unlocked_idle_tiers(self):
+        ramp70 = da.evaluate_away_state(
+            **_base_inputs(screensaver_locked=False, displays_off=False, idle_seconds=950.0)
         )
-        self.assertTrue(res["away"])
-        self.assertEqual(res["recommended_mode"], "max_compute")
-        self.assertTrue(res["max_compute_allowed"])
-        self.assertTrue(any(r.startswith("idle=185s") for r in res["reasons"]))
+        self.assertTrue(ramp70["away"])
+        self.assertEqual(ramp70["tier"], "ramp_70")
+        self.assertEqual(ramp70["cpu_pct_budget"], 70)
+        self.assertEqual(ramp70["recommended_budget"]["cpus"], 14)
 
-    def test_displays_off_without_lock(self):
-        res = da.evaluate_away_state(
-            **_base_inputs(screensaver_locked=False, displays_off=True, idle_seconds=90.0)
+        ramp85 = da.evaluate_away_state(
+            **_base_inputs(screensaver_locked=False, displays_off=False, idle_seconds=1250.0)
         )
-        self.assertTrue(res["away"])
-        self.assertEqual(res["recommended_mode"], "max_compute")
-        self.assertIn("displays_off", res["reasons"])
+        self.assertTrue(ramp85["away"])
+        self.assertEqual(ramp85["tier"], "ramp_85")
+        self.assertEqual(ramp85["cpu_pct_budget"], 85)
+        self.assertEqual(ramp85["recommended_budget"]["cpus"], 17)
+
+        max100 = da.evaluate_away_state(
+            **_base_inputs(screensaver_locked=False, displays_off=False, idle_seconds=1550.0)
+        )
+        self.assertTrue(max100["away"])
+        self.assertEqual(max100["tier"], "max_100")
+        self.assertEqual(max100["cpu_pct_budget"], 100)
+        self.assertEqual(max100["recommended_mode"], "max_compute")
+        self.assertTrue(max100["max_compute_allowed"])
+        self.assertEqual(max100["recommended_budget"]["cpus"], 20)
 
     def test_active_mic_or_recent_dictation_keeps_at_desk(self):
         res_mic = da.evaluate_away_state(
-            **_base_inputs(screensaver_locked=False, idle_seconds=160.0, mic_active=True)
+            **_base_inputs(screensaver_locked=False, idle_seconds=1600.0, mic_active=True)
         )
         self.assertFalse(res_mic["away"])
+        self.assertEqual(res_mic["tier"], "capped_50")
+        self.assertEqual(res_mic["cpu_pct_budget"], 50)
         self.assertEqual(res_mic["recommended_mode"], "capped")
         self.assertIn("mic_active", res_mic["reasons"])
 
         res_dict = da.evaluate_away_state(
-            **_base_inputs(screensaver_locked=False, idle_seconds=160.0, local_dictation_recent=True)
+            **_base_inputs(screensaver_locked=False, idle_seconds=1600.0, local_dictation_recent=True)
         )
         self.assertFalse(res_dict["away"])
+        self.assertEqual(res_dict["tier"], "capped_50")
+        self.assertEqual(res_dict["cpu_pct_budget"], 50)
         self.assertEqual(res_dict["recommended_mode"], "capped")
         self.assertIn("local_dictation_recent", res_dict["reasons"])
 
-    def test_nightwatch_awake_respects_short_idle_window(self):
-        # Just clicked Nightwatch while still typing: stay at_desk.
-        still_here = da.evaluate_away_state(
-            **_base_inputs(nightwatch_awake=True, idle_seconds=15.0)
+    def test_unlocked_under_15m_stays_capped_even_with_nightwatch_or_displays_off(self):
+        still_capped = da.evaluate_away_state(
+            **_base_inputs(nightwatch_awake=True, displays_off=True, idle_seconds=180.0)
         )
-        self.assertFalse(still_here["away"])
-        self.assertEqual(still_here["recommended_mode"], "capped")
-
-        # Stepped away for 70s with Nightwatch on: switch to max_compute.
-        stepped_away = da.evaluate_away_state(
-            **_base_inputs(nightwatch_awake=True, idle_seconds=70.0)
-        )
-        self.assertTrue(stepped_away["away"])
-        self.assertEqual(stepped_away["recommended_mode"], "max_compute")
-        self.assertIn("nightwatch_awake", stepped_away["reasons"])
-        self.assertIn("idle=70s>=60s", stepped_away["reasons"])
+        self.assertFalse(still_capped["away"])
+        self.assertEqual(still_capped["tier"], "capped_50")
+        self.assertEqual(still_capped["recommended_mode"], "capped")
 
     def test_all_probes_unavailable_fails_safe_to_capped(self):
         res = da.evaluate_away_state(

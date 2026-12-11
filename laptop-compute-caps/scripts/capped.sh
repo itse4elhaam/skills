@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# Run one heavy command on this laptop inside Elhaam's caps (15 Nov 2026):
-# the whole machine stays at or under 50% CPU and 70% RAM.
+# Run one heavy command on this laptop inside Elhaam's progressive compute caps:
+#   - Active, mic/dictation active (within 90s), or unlocked idle < 15m: 50% CPU / 70% RAM.
+#   - Unlocked idle 15-20m: 70% CPU / 75% RAM.
+#   - Unlocked idle 20-25m: 85% CPU / 80% RAM.
+#   - Screen locked (immediately) or unlocked idle >= 25m: 100% CPU / 85% RAM,
+#     thermally governed (steps down if CPU >= 85 C or NVMe composite >= 62 C),
+#     with disk >= 10 GiB and battery > 20% guardrails.
+#   - Instant snap-back: governor polls every 2 s and immediately re-pins all
+#     PIDs/threads in cgroup.procs back to <= 50% CPU on unlock/input/mic.
 #
-# Order: queue on a flock, wait while RAM use is above 60%, sample the current
-# load, compute the caps, run the command in a systemd user scope (MemoryMax,
+# Order: queue on a flock, wait while RAM use is above the start gate, sample the
+# current load, compute the caps, run the command in a systemd user scope (MemoryMax,
 # no swap), pinned with taskset to the least-busy CPUs, at nice 19 / ionice idle,
-# while a governor shrinks or regrows the CPU set as the machine's load moves.
+# while a 2 s governor shrinks or regrows the CPU set as load, tier, and temps move.
 # Caps and governor changes go to stderr. Exits with the command's exit code (137: killed at the cap).
 set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
 usage: capped.sh [--cpus N] [--mem SIZE] [--lock NAME] -- <cmd...>
-  --cpus N     at most N CPUs (default: the budget, floor(nproc/2) minus CPUs busy now)
-  --mem SIZE   at most SIZE, IEC suffix K/M/G/T, e.g. 512M, 12G (default: the budget,
-               70% of RAM minus RAM used now)
+  --cpus N     upper bound of at most N CPUs (default: progressive 50/70/85/100% tier)
+  --mem SIZE   at most SIZE, IEC suffix K/M/G/T, e.g. 512M, 12G (default: 70-85% of RAM minus used)
   --lock NAME  queue name (default: heavy, shared by every agent)
 The command sees CAPPED_CPUS, CAPPED_MEM (bytes) and OMP/MKL/OPENBLAS_NUM_THREADS.
 EOF
@@ -45,6 +51,157 @@ if [ -n "$want_mem" ]; then
 fi
 [[ $lock =~ ^[A-Za-z0-9._-]+$ ]] || die "--lock wants a plain name, got '$lock'"
 
+# Ensure session D-Bus is reachable from background/subagent shells.
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  _bus_path="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus"
+  if [ -S "$_bus_path" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$_bus_path"
+  fi
+fi
+
+dictation_history="${XDG_DATA_HOME:-$HOME/.local/share}/desktop-dictation/history.json"
+
+mic_or_dictation_active() {
+  local out src_lines line name state mtime now
+  if out=$(pactl list short source-outputs 2>/dev/null) && [ -n "$out" ]; then
+    return 0
+  fi
+  if src_lines=$(pactl list short sources 2>/dev/null); then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      name=$(awk '{print $2}' <<<"$line")
+      state=$(awk '{print toupper($NF)}' <<<"$line")
+      if [[ "$name" != *.monitor && "$state" == "RUNNING" ]]; then
+        return 0
+      fi
+    done <<<"$src_lines"
+  fi
+  if [ -f "$dictation_history" ]; then
+    mtime=$(stat -c %Y "$dictation_history" 2>/dev/null || echo 0)
+    now=$(date +%s)
+    if [ "$mtime" -gt 0 ] && [ $(( now - mtime )) -le 90 ]; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+guardrails_tripped() {
+  local free_gib d ps_type ac_online='' batt_pct=''
+  free_gib=$(df -Pk / 2>/dev/null | awk 'NR==2 {print int($4 / 1048576)}' || true)
+  if [[ "$free_gib" =~ ^[0-9]+$ ]] && [ "$free_gib" -lt 10 ]; then
+    return 0
+  fi
+  for d in /sys/class/power_supply/*; do
+    [ -r "$d/type" ] || continue
+    read -r ps_type < "$d/type"
+    if [ "$ps_type" = "Mains" ] && [ -r "$d/online" ]; then
+      read -r ac_online < "$d/online"
+    elif [ "$ps_type" = "Battery" ] && [ -z "$batt_pct" ] && [ -r "$d/capacity" ]; then
+      read -r batt_pct < "$d/capacity"
+    fi
+  done
+  if [ "$ac_online" = "0" ] && [[ "$batt_pct" =~ ^[0-9]+$ ]] && [ "$batt_pct" -le 20 ]; then
+    return 0
+  fi
+  return 1
+}
+
+# Print "<tier> <cpu_pct> <ram_pct>" according to Elhaam's progressive curve.
+# Fails safe to "capped_50 50 70" if presence probes are unavailable.
+query_compute_tier() {
+  local locked idle_raw idle_ms
+  locked=$(gdbus call --session --dest org.gnome.ScreenSaver \
+    --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.GetActive 2>/dev/null || true)
+
+  if [[ "$locked" == *"(true,)"* ]]; then
+    if guardrails_tripped; then
+      printf 'throttled_away 50 70\n'
+    else
+      printf 'max_100 100 85\n'
+    fi
+    return 0
+  fi
+
+  if [[ "$locked" != *"(false,)"* ]]; then
+    printf 'capped_50 50 70\n'
+    return 0
+  fi
+
+  idle_raw=$(gdbus call --session --dest org.gnome.Mutter.IdleMonitor \
+    --object-path /org/gnome/Mutter/IdleMonitor/Core \
+    --method org.gnome.Mutter.IdleMonitor.GetIdletime 2>/dev/null || true)
+  idle_ms=$(awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+,?$/) {gsub(/[^0-9]/, "", $i); print $i; exit}}' <<<"$idle_raw")
+  if [[ ! "$idle_ms" =~ ^[0-9]+$ ]]; then
+    printf 'capped_50 50 70\n'
+    return 0
+  fi
+
+  # Instant snap-back on active input (< 5s) or unlocked idle < 15m (900000ms).
+  if [ "$idle_ms" -lt 5000 ] || [ "$idle_ms" -lt 900000 ]; then
+    printf 'capped_50 50 70\n'
+    return 0
+  fi
+
+  if mic_or_dictation_active; then
+    printf 'capped_50 50 70\n'
+    return 0
+  fi
+
+  if guardrails_tripped; then
+    printf 'throttled_away 50 70\n'
+    return 0
+  fi
+
+  if [ "$idle_ms" -ge 1500000 ]; then
+    printf 'max_100 100 85\n'
+  elif [ "$idle_ms" -ge 1200000 ]; then
+    printf 'ramp_85 85 80\n'
+  else
+    printf 'ramp_70 70 75\n'
+  fi
+}
+
+# Read CPU package temp and NVMe composite temp in integer degrees C (0 if unreadable).
+read_temps_c() {
+  local cpu=0 nvme=0 d name f label val
+  for d in /sys/class/hwmon/hwmon*; do
+    [ -r "$d/name" ] || continue
+    read -r name < "$d/name"
+    if [ "$name" = "coretemp" ]; then
+      for f in "$d"/temp*_label; do
+        [ -r "$f" ] || continue
+        read -r label < "$f"
+        if [ "$label" = "Package id 0" ] && [ -r "${f%_label}_input" ]; then
+          read -r val < "${f%_label}_input"
+          cpu=$(( val / 1000 ))
+          break
+        fi
+      done
+      if [ "$cpu" -eq 0 ] && [ -r "$d/temp1_input" ]; then
+        read -r val < "$d/temp1_input"
+        cpu=$(( val / 1000 ))
+      fi
+    elif [ "$name" = "nvme" ]; then
+      for f in "$d"/temp*_label; do
+        [ -r "$f" ] || continue
+        read -r label < "$f"
+        if [ "$label" = "Composite" ] && [ -r "${f%_label}_input" ]; then
+          read -r val < "${f%_label}_input"
+          nvme=$(( val / 1000 ))
+          break
+        fi
+      done
+      if [ "$nvme" -eq 0 ] && [ -r "$d/temp1_input" ]; then
+        read -r val < "$d/temp1_input"
+        nvme=$(( val / 1000 ))
+      fi
+    fi
+  done
+  printf '%d %d\n' "$cpu" "$nvme"
+}
+
 # 1. One capped job at a time per queue. The lock lives in this shell, not the command.
 lock_dir=${XDG_CACHE_HOME:-$HOME/.cache}/capped
 mkdir -p "$lock_dir"
@@ -54,10 +211,14 @@ if ! flock -n 9; then
   flock 9
 fi
 
-# 2. Wait while the machine's RAM use (total - available) is above 60%.
+read -r start_tier cpu_cap_pct ram_cap_pct < <(query_compute_tier)
+ram_wait_pct=$(( ram_cap_pct - 10 ))
+mode_label="$start_tier"
+
+# 2. Wait while the machine's RAM use (total - available) is above the start gate.
 mem_used_pct() { awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%d", (t-a)*100/t}' /proc/meminfo; }
-while [ "$(mem_used_pct)" -gt 60 ]; do
-  log "RAM $(mem_used_pct)% used, above 60%; waiting"
+while [ "$(mem_used_pct)" -gt "$ram_wait_pct" ]; do
+  log "RAM $(mem_used_pct)% used, above ${ram_wait_pct}%; waiting"
   sleep 30
 done
 
@@ -74,7 +235,9 @@ sample=$(paste -d' ' <(echo "$a") <(echo "$b") | awk '{
 ncpu=$(grep -c '^cpu[0-9]' /proc/stat)
 busy=$(awk '$1 == "all" {print $2}' <<<"$sample")
 busy_cpus=$(awk -v b="$busy" -v n="$ncpu" 'BEGIN {x = b * n; c = int(x); if (x > c) c++; print c}')
-cpu_budget=$(( ncpu / 2 - busy_cpus ))
+cpu_limit=$(( ncpu * cpu_cap_pct / 100 ))
+[ "$cpu_limit" -ge 1 ] || cpu_limit=1
+cpu_budget=$(( cpu_limit - busy_cpus ))
 [ "$cpu_budget" -ge 1 ] || cpu_budget=1
 cpus=$cpu_budget
 if [ -n "$want_cpus" ] && [ "$want_cpus" -lt "$cpus" ]; then cpus=$want_cpus; fi
@@ -84,8 +247,8 @@ cpulist=$(pick "$cpus")
 
 read -r total avail < <(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%.0f %.0f\n", t*1024, a*1024}' /proc/meminfo)
 used=$(( total - avail ))
-mem_budget=$(( total * 7 / 10 - used ))
-[ "$mem_budget" -gt 0 ] || die "RAM is already above 70% used; nothing left to give"
+mem_budget=$(( total * ram_cap_pct / 100 - used ))
+[ "$mem_budget" -gt 0 ] || die "RAM is already above ${ram_cap_pct}% used; nothing left to give"
 mem=$mem_budget
 if [ -n "$want_mem" ] && [ "$want_mem_b" -lt "$mem" ]; then mem=$want_mem_b; fi
 
@@ -93,19 +256,22 @@ iec() { numfmt --to=iec --format=%.1f "$1"; }
 asked=''
 [ -n "$want_cpus" ] && asked+=" asked $want_cpus CPUs,"
 [ -n "$want_mem" ] && asked+=" asked $want_mem RAM,"
-log "machine now: CPU $(awk -v b="$busy" 'BEGIN{printf "%.0f", b*100}')% ($busy_cpus of $ncpu CPUs busy), RAM $(( used * 100 / total ))% of $(iec "$total") used"
-log "job gets: $cpus CPUs [$cpulist], $(iec "$mem") RAM, no swap, nice 19, ionice idle;$asked budget $cpu_budget CPUs / $(iec "$mem_budget"), queue '$lock', CPU governor every 5 s"
+log "mode: $mode_label (cap ${cpu_cap_pct}% CPU / ${ram_cap_pct}% RAM); machine now: CPU $(awk -v b="$busy" 'BEGIN{printf "%.0f", b*100}')% ($busy_cpus of $ncpu CPUs busy), RAM $(( used * 100 / total ))% of $(iec "$total") used"
+log "job gets: $cpus CPUs [$cpulist], $(iec "$mem") RAM, no swap, nice 19, ionice idle;$asked budget $cpu_budget CPUs / $(iec "$mem_budget"), queue '$lock', CPU+thermal governor every 2 s"
 
-# 4. Live CPU governor. Every 5 s it measures the whole machine. Above 50% it
-#    shrinks the job by 1 CPU per CPU-share over (5 points on 20 CPUs), rounded
-#    up, to at least 1; below 40% it grows the job by 1 CPU, up to the start
-#    allocation. It re-pins only the processes in the job's own scope cgroup and
-#    exits when the scope is gone or this script is.
+# 4. Live CPU + thermal governor. Every 2 s it measures whole-machine CPU,
+#    progressive away tier (50% -> 70% -> 85% -> 100%), and CPU/NVMe temps.
+#    On return (unlock/input/mic), it immediately snaps all PIDs/threads in
+#    cgroup.procs back to <= 50% CPU. Above target or thermal limit (CPU >= 85 C
+#    or NVMe >= 62 C), it shrinks the job; below the low band and cool
+#    (CPU < 80 C and NVMe < 58 C), it grows back up to the active tier's ceiling
+#    (capped by --cpus if given).
 unit="capped-$lock-$$"
 machine_ticks() { awk '/^cpu /{t = 0; for (i = 2; i <= 9; i++) t += $i; print t, $5 + $6}' /proc/stat; }
 govern() {
   set +e
   local cg='' k=$cpus new list pm drop p t0 i0 t1 i1 nap=''
+  local tier cpu_pct _ram_pct hi lo ceiling cpu_c nvme_c hot cool reason
   trap 'kill "$nap" 2>/dev/null; exit 0' TERM
   for _ in $(seq 50); do
     cg=$(systemctl --user show -p ControlGroup --value "$unit.scope" 2>/dev/null)
@@ -116,21 +282,52 @@ govern() {
   cg=/sys/fs/cgroup$cg
   read -r t0 i0 < <(machine_ticks)
   while kill -0 $$ 2>/dev/null && [ -e "$cg/cgroup.procs" ]; do
-    sleep 5 & nap=$!; wait "$nap"
+    sleep 2 & nap=$!; wait "$nap"
     read -r t1 i1 < <(machine_ticks)
     [ "$t1" -gt "$t0" ] || continue
     pm=$(( (t1 - t0 - (i1 - i0)) * 1000 / (t1 - t0) )); t0=$t1 i0=$i1   # machine busy, per mille
+    read -r tier cpu_pct _ram_pct < <(query_compute_tier)
+    if [ "$cpu_pct" -ge 100 ]; then
+      hi=1001; lo=1001
+      ceiling=$ncpu
+    else
+      hi=$(( cpu_pct * 10 ))
+      lo=$(( (cpu_pct - 10) * 10 ))
+      ceiling=$(( ncpu * cpu_pct / 100 ))
+    fi
+    [ "$ceiling" -ge 1 ] || ceiling=1
+    if [ -n "$want_cpus" ] && [ "$want_cpus" -lt "$ceiling" ]; then
+      ceiling=$want_cpus
+    fi
+    read -r cpu_c nvme_c < <(read_temps_c)
+    hot=0; cool=1
+    if [ "$cpu_c" -ge 85 ] || [ "$nvme_c" -ge 62 ]; then hot=1; fi
+    if [ "$cpu_c" -ge 80 ] || [ "$nvme_c" -ge 58 ]; then cool=0; fi
+
     new=$k
-    if [ "$pm" -gt 500 ]; then
-      drop=$(( ((pm - 500) * ncpu + 999) / 1000 ))
+    reason=''
+    if [ "$k" -gt "$ceiling" ]; then
+      new=$ceiling
+      reason="snap-back ($tier)"
+      if [ "$hot" -eq 1 ] && [ "$new" -gt 1 ]; then
+        new=$(( new - 1 ))
+        reason="snap-back ($tier) + thermal CPU ${cpu_c}C NVMe ${nvme_c}C"
+      fi
+    elif [ "$hot" -eq 1 ]; then
+      new=$(( k - 1 )); [ "$new" -ge 1 ] || new=1
+      reason="thermal CPU ${cpu_c}C NVMe ${nvme_c}C"
+    elif [ "$pm" -gt "$hi" ]; then
+      drop=$(( ((pm - hi) * ncpu + 999) / 1000 ))
       new=$(( k - drop )); [ "$new" -ge 1 ] || new=1
-    elif [ "$pm" -lt 400 ] && [ "$k" -lt "$cpus" ]; then
+      reason="load ($tier)"
+    elif [ "$pm" -lt "$lo" ] && [ "$k" -lt "$ceiling" ] && [ "$cool" -eq 1 ]; then
       new=$(( k + 1 ))
+      reason="$tier headroom"
     fi
     [ "$new" -ne "$k" ] || continue
     list=$(pick "$new")
     while read -r p; do taskset -acp "$list" "$p" >/dev/null 2>&1; done < "$cg/cgroup.procs" 2>/dev/null
-    log "$(date +%T) machine $(( pm / 10 )).$(( pm % 10 ))%: job $k -> $new CPUs [$list]"
+    log "$(date +%T) machine $(( pm / 10 )).$(( pm % 10 ))% (CPU ${cpu_c}C, NVMe ${nvme_c}C, $reason): job $k -> $new CPUs [$list]"
     k=$new
   done
 }

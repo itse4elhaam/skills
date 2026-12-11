@@ -31,8 +31,11 @@ MIN_DISK_FREE_GIB = 10.0
 # Pause max-compute on battery at or below this percentage.
 LOW_BATTERY_PCT = 20.0
 
-# Default presence thresholds (seconds).
-DEFAULT_IDLE_THRESHOLD_S = 120.0
+# Default presence thresholds (seconds) for the progressive away-mode curve.
+TIER_RAMP_70_IDLE_S = 900.0   # 15 min -> 70% CPU
+TIER_RAMP_85_IDLE_S = 1200.0  # 20 min -> 85% CPU
+TIER_MAX_100_IDLE_S = 1500.0  # 25 min -> 100% CPU
+DEFAULT_IDLE_THRESHOLD_S = TIER_RAMP_70_IDLE_S
 DEFAULT_NIGHTWATCH_IDLE_S = 60.0
 DEFAULT_DICTATION_WINDOW_S = 90.0
 
@@ -550,6 +553,8 @@ def evaluate_away_state(
     colab_cli_available: bool,
     idle_threshold_s: float = DEFAULT_IDLE_THRESHOLD_S,
     nightwatch_idle_s: float = DEFAULT_NIGHTWATCH_IDLE_S,
+    ramp_85_idle_s: float = TIER_RAMP_85_IDLE_S,
+    max_100_idle_s: float = TIER_MAX_100_IDLE_S,
 ) -> dict[str, Any]:
     if screensaver_locked is True or loginctl_locked is True:
         screen_locked: bool | None = True
@@ -561,49 +566,62 @@ def evaluate_away_state(
     away_reasons: list[str] = []
     desk_reasons: list[str] = []
 
-    if screen_locked is True:
-        away_reasons.append("screen_locked")
-    if displays_off is True:
-        away_reasons.append("displays_off")
-    if idle_seconds is not None and idle_seconds >= idle_threshold_s:
-        away_reasons.append(f"idle={int(idle_seconds)}s>={int(idle_threshold_s)}s")
-    if nightwatch_awake:
-        away_reasons.append("nightwatch_awake")
-
-    # Determine presence mode.
+    # Determine presence mode and progressive tier:
+    # - Screen locked (immediately) -> max_100 (100% CPU)
+    # - Unlocked + mic/dictation active (within 90s) -> capped_50 (50% CPU)
+    # - Unlocked idle >= 25m (1500s+) -> max_100 (100% CPU)
+    # - Unlocked idle 20m..25m (1200s..1500s) -> ramp_85 (85% CPU)
+    # - Unlocked idle 15m..20m (900s..1200s) -> ramp_70 (70% CPU)
+    # - Unlocked idle < 15m (<900s) -> capped_50 (50% CPU)
+    # - Probes unreadable -> fail-safe to capped_50 (50% CPU)
     away = False
     confidence = "high"
+    base_tier = "capped_50"
 
     if screen_locked is True:
         away = True
+        base_tier = "max_100"
+        away_reasons.append("screen_locked")
     elif screen_locked is not True and (mic_active is True or local_dictation_recent):
         away = False
+        base_tier = "capped_50"
         if mic_active is True:
             desk_reasons.append("mic_active")
         if local_dictation_recent:
             desk_reasons.append("local_dictation_recent")
-    elif displays_off is True:
+    elif idle_seconds is not None and idle_seconds >= max_100_idle_s:
         away = True
+        base_tier = "max_100"
+        away_reasons.append(f"idle={int(idle_seconds)}s>={int(max_100_idle_s)}s")
+    elif idle_seconds is not None and idle_seconds >= ramp_85_idle_s:
+        away = True
+        base_tier = "ramp_85"
+        away_reasons.append(f"idle={int(idle_seconds)}s>={int(ramp_85_idle_s)}s")
     elif idle_seconds is not None and idle_seconds >= idle_threshold_s:
         away = True
-    elif nightwatch_awake and (idle_seconds is None or idle_seconds >= nightwatch_idle_s):
-        away = True
-        if idle_seconds is not None and idle_seconds < idle_threshold_s:
-            away_reasons.append(f"idle={int(idle_seconds)}s>={int(nightwatch_idle_s)}s")
-    elif screen_locked is False and (
-        displays_off is False or (idle_seconds is not None and idle_seconds < idle_threshold_s)
-    ):
+        base_tier = "ramp_70"
+        away_reasons.append(f"idle={int(idle_seconds)}s>={int(idle_threshold_s)}s")
+    elif screen_locked is False or idle_seconds is not None:
         away = False
-        desk_reasons.append("screen_unlocked")
+        base_tier = "capped_50"
+        if screen_locked is False:
+            desk_reasons.append("screen_unlocked")
         if displays_off is False:
             desk_reasons.append("display_on")
-        if idle_seconds is not None and idle_seconds < idle_threshold_s:
+        if idle_seconds is not None:
             desk_reasons.append(f"idle={int(idle_seconds)}s<{int(idle_threshold_s)}s")
     else:
-        # Fail safe to conservative caps if presence probes could not be read.
+        # Fail safe to conservative 50% caps if presence probes could not be read.
         away = False
         confidence = "low"
+        base_tier = "capped_50"
         desk_reasons.append("presence_probes_unavailable")
+
+    if away:
+        if displays_off is True:
+            away_reasons.append("displays_off")
+        if nightwatch_awake:
+            away_reasons.append("nightwatch_awake")
 
     # Evaluate hardware guardrails.
     guardrail_blocks: list[str] = []
@@ -626,25 +644,45 @@ def evaluate_away_state(
     if ac_online is False and battery_pct is not None and battery_pct <= LOW_BATTERY_PCT:
         guardrail_blocks.append(f"low_battery={battery_pct:.0f}%<={LOW_BATTERY_PCT:.0f}%")
 
-    max_compute_allowed = away and not guardrail_blocks
-
-    if max_compute_allowed:
-        recommended_mode = "max_compute"
-        recommended_cpus = max(1, cpu_count)
-        recommended_ram_pct = 85
-    elif away:
+    if away and guardrail_blocks:
+        tier = "throttled_away"
         recommended_mode = "throttled_away"
-        recommended_cpus = max(1, cpu_count // 2)
+        cpu_pct_budget = 50
         recommended_ram_pct = 70
+        max_compute_allowed = False
+    elif base_tier == "max_100":
+        tier = "max_100"
+        recommended_mode = "max_compute"
+        cpu_pct_budget = 100
+        recommended_ram_pct = 85
+        max_compute_allowed = True
+    elif base_tier == "ramp_85":
+        tier = "ramp_85"
+        recommended_mode = "ramp_85"
+        cpu_pct_budget = 85
+        recommended_ram_pct = 80
+        max_compute_allowed = False
+    elif base_tier == "ramp_70":
+        tier = "ramp_70"
+        recommended_mode = "ramp_70"
+        cpu_pct_budget = 70
+        recommended_ram_pct = 75
+        max_compute_allowed = False
     else:
+        tier = "capped_50"
         recommended_mode = "capped"
-        recommended_cpus = max(1, cpu_count // 2)
+        cpu_pct_budget = 50
         recommended_ram_pct = 70
+        max_compute_allowed = False
+
+    recommended_cpus = max(1, (cpu_count * cpu_pct_budget) // 100)
 
     return {
         "away": away,
         "mode": "away" if away else "at_desk",
         "confidence": confidence,
+        "tier": tier,
+        "cpu_pct_budget": cpu_pct_budget,
         "recommended_mode": recommended_mode,
         "max_compute_allowed": max_compute_allowed,
         "reasons": away_reasons if away else desk_reasons,
@@ -652,6 +690,7 @@ def evaluate_away_state(
         "recommended_budget": {
             "cpus": recommended_cpus,
             "total_cpus": cpu_count,
+            "cpu_pct_budget": cpu_pct_budget,
             "ram_cap_pct": recommended_ram_pct,
             "disk_reserve_gib": MIN_DISK_FREE_GIB,
             "thermal_soft_ceilings_c": {
@@ -735,7 +774,9 @@ def format_short(report: dict[str, Any]) -> str:
     reasons = ",".join(report["reasons"]) or "none"
     parts = [
         f"mode={report['mode']}",
+        f"tier={report['tier']}",
         f"recommended={report['recommended_mode']}",
+        f"cpu_pct={report['cpu_pct_budget']}%",
         f"cpus={budget['cpus']}/{budget['total_cpus']}",
         f"ram_cap={budget['ram_cap_pct']}%",
         f"reasons={reasons}",
