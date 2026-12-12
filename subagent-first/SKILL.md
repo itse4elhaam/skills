@@ -1,34 +1,34 @@
 ---
 name: subagent-first
-description: Fan work out to parallel subagents and route each one to the model that fits it. Use when a message has several independent parts, research spans separate directories or sources, the work is mechanical bulk, the user asks for speed or sets a tight deadline, or a side ask arrives mid-chat.
+description: Default execution mode. Decompose work and fan out to parallel subagents before acting, even when the user never mentions subagents. Apply by default on any prompt with two or more independent or parallelizable parts, a research-and-implementation split, multi-source or cross-repo research, mechanical bulk, speed or deadline pressure, or a mid-chat side ask. Routes each subagent to the right model.
 ---
 
 # Subagent first
 
-The goal is the most work at the highest quality in the least wall-clock time. Parallel subagents are the default way to get there.
-
-## Stay single-context when
-
-A subagent costs a brief that drops detail and a result you have to check. Keep the work in your own context when:
-
-- the task takes a handful of tool calls
-- each step needs the previous step's output
-- the work rests on one shared, evolving understanding, such as a delicate refactor or a single chain of reasoning
-- the whole machine is already near the caps in `laptop-compute-caps`, 50% CPU and 70% RAM
+The goal is the most work at the highest quality in the least wall-clock time. Parallel subagents are the default execution mode, not an opt-in.
 
 ## Fan out by default
 
-Split the message into independent parts and give each part its own subagent, all launched in one turn, when it has:
+Before running tools on a non-trivial turn, decompose the request into independent parts and launch a subagent for each part in one turn. Apply this by default without waiting for the user to ask for subagents when a prompt has:
 
-- several distinct tasks or components
-- research across separate directories, repos, or sources
+- two or more independent tasks, files, or components
+- a research-and-implementation split, or parallel research tracks across separate directories, repos, or sources
 - mechanical work that splits into batches
 - a tight deadline or request to move faster
-- a side ask added to the chat
+- a side ask added mid-chat
 
 Work on what needs you while they run. Check each result against the code or output before you report it. A subagent's summary is a claim until you verify it.
 
-Done when every independent part has its own agent or a stated reason to stay in your context.
+Done when every independent part has its own subagent or a stated reason to stay in your context.
+
+## Stay single-context only when
+
+A subagent costs a brief that drops detail and a result you have to check. Skip fan-out and stay in your own context only when:
+
+- the whole turn takes a handful of tool calls
+- each step strictly needs the previous step's output
+- the work rests on one shared, evolving understanding, such as a delicate refactor or a single chain of reasoning
+- the machine is already near the caps in `laptop-compute-caps`, 50% CPU and 70% RAM
 
 ## Under clock pressure
 
