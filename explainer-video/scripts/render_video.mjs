@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
  * Render scene_player.html to keyframe PNG stills (--stills / --still-beats) or
- * a 1920x1080 30fps MP4. Defaults to fast parallel per-scene rendering across
- * ~80-85% of logical CPUs (leaving 2-3 CPUs and safe RAM headroom so the laptop
- * stays responsive without swapping or OOM). Use --single for throttled/capped runs.
+ * a 1920x1080 30fps MP4. Supports GPU encoding (--gpu, auto-probing h264_nvenc
+ * for Colab GPU offloading) and RAM staging of intermediate chunks in /dev/shm
+ * (auto-selected when >= 2 GiB is free, override via --stage-dir) to avoid NVMe
+ * write wear during local renders. Respects CAPPED_CPUS when run via capped.sh.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -23,6 +24,8 @@ function parseArgs(argv) {
     single: false,
     workers: null,
     fps: 30,
+    gpu: false,
+    stageDir: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -37,9 +40,11 @@ function parseArgs(argv) {
     else if (a === "--single") opts.single = true;
     else if (a === "--workers") opts.workers = Number(argv[++i]);
     else if (a === "--fps") opts.fps = Number(argv[++i]);
+    else if (a === "--gpu") opts.gpu = true;
+    else if (a === "--stage-dir") opts.stageDir = argv[++i];
     else if (a === "--help" || a === "-h") {
       console.log(
-        "Usage: render_video.mjs --work-dir <dir> [--out <video.mp4>] [--stills] [--still-beats] [--parallel|--single] [--workers N] [--fps 30]"
+        "Usage: render_video.mjs --work-dir <dir> [--out <video.mp4>] [--stills] [--still-beats] [--parallel|--single] [--workers N] [--fps 30] [--gpu] [--stage-dir <dir>]"
       );
       process.exit(0);
     } else {
@@ -99,6 +104,59 @@ function computeParallelBudget(sceneCount, requestedWorkers) {
     maxWorkers,
     threadsPerWorker,
   };
+}
+
+function probeNvenc() {
+  try {
+    execFileSync(
+      "ffmpeg",
+      ["-v", "error", "-f", "lavfi", "-i", "color=black:s=64x64:d=0.04", "-frames:v", "1", "-c:v", "h264_nvenc", "-f", "null", "-"],
+      { stdio: "ignore" }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getVideoCodecArgs(useGpu, preset) {
+  if (useGpu && probeNvenc()) {
+    return {
+      label: "h264_nvenc",
+      args: ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "19", "-pix_fmt", "yuv420p"],
+    };
+  }
+  if (useGpu) {
+    console.log("Notice: --gpu requested but h264_nvenc is unavailable; falling back to libx264.");
+  }
+  return {
+    label: "libx264",
+    args: ["-c:v", "libx264", "-preset", preset, "-crf", "18", "-pix_fmt", "yuv420p"],
+  };
+}
+
+function resolveStageDir(opts) {
+  if (opts.stageDir) {
+    const dir = path.resolve(opts.stageDir);
+    fs.mkdirSync(dir, { recursive: true });
+    return { dir, cleanup: false, inRam: dir.startsWith("/dev/shm") };
+  }
+  const shmRoot = "/dev/shm";
+  try {
+    fs.accessSync(shmRoot, fs.constants.W_OK);
+    const st = fs.statfsSync(shmRoot);
+    const freeBytes = Number(st.bavail) * Number(st.bsize);
+    if (freeBytes >= 2 * 1024 ** 3) {
+      const dir = path.join(shmRoot, `explainer-video-${process.pid}-${Date.now()}`);
+      fs.mkdirSync(dir, { recursive: true });
+      return { dir, cleanup: true, inRam: true };
+    }
+  } catch {
+    // /dev/shm unavailable or insufficient space; fall back to workDir
+  }
+  const dir = path.join(opts.workDir, "chunks");
+  fs.mkdirSync(dir, { recursive: true });
+  return { dir, cleanup: false, inRam: false };
 }
 
 function loadPlaywright() {
@@ -243,9 +301,10 @@ function verifyMp4(outMp4, manifest) {
 async function renderSingleStream(chromium, opts, manifest) {
   fs.mkdirSync(path.dirname(opts.out), { recursive: true });
   const threads = process.env.CAPPED_CPUS || "4";
+  const codec = getVideoCodecArgs(opts.gpu, "medium");
   const totalFrames = Math.ceil(manifest.total_duration * opts.fps);
   console.log(
-    `Rendering ${totalFrames} frames (${manifest.total_duration.toFixed(2)}s @ ${opts.fps}fps, single-stream, ffmpeg threads=${threads})...`
+    `Rendering ${totalFrames} frames (${manifest.total_duration.toFixed(2)}s @ ${opts.fps}fps, single-stream, codec=${codec.label}, ffmpeg threads=${threads})...`
   );
 
   const { browser, context, page, errors } = await openScenePage(chromium, opts.html, manifest);
@@ -260,10 +319,7 @@ async function renderSingleStream(chromium, opts, manifest) {
       "-framerate", String(opts.fps),
       "-i", "-",
       "-i", opts.audio,
-      "-c:v", "libx264",
-      "-preset", "medium",
-      "-crf", "18",
-      "-pix_fmt", "yuv420p",
+      ...codec.args,
       "-c:a", "copy",
       "-movflags", "+faststart",
       "-shortest",
@@ -300,8 +356,9 @@ async function renderSingleStream(chromium, opts, manifest) {
 
 async function renderParallel(chromium, opts, manifest) {
   fs.mkdirSync(path.dirname(opts.out), { recursive: true });
-  const chunksDir = path.join(opts.workDir, "chunks");
-  fs.mkdirSync(chunksDir, { recursive: true });
+  const stage = resolveStageDir(opts);
+  const chunksDir = stage.dir;
+  const codec = getVideoCodecArgs(opts.gpu, "fast");
 
   const totalFrames = Math.ceil(manifest.total_duration * opts.fps);
   const ranges = manifest.scenes.map((sc, idx) => {
@@ -313,7 +370,8 @@ async function renderParallel(chromium, opts, manifest) {
   const budget = computeParallelBudget(ranges.length, opts.workers);
   console.log(
     `Rendering ${totalFrames} frames across ${ranges.length} scenes ` +
-    `(${budget.maxWorkers} parallel workers x ${budget.threadsPerWorker} ffmpeg threads; ` +
+    `(${budget.maxWorkers} parallel workers x ${budget.threadsPerWorker} ffmpeg threads; codec=${codec.label}; ` +
+    `staging=${chunksDir}${stage.inRam ? " [RAM]" : ""}; ` +
     `CPU budget ${budget.budgetCpus}/${budget.totalCpus}, MemAvailable ${budget.availGiB.toFixed(1)} GiB)...`
   );
 
@@ -338,10 +396,7 @@ async function renderParallel(chromium, opts, manifest) {
           "-vcodec", "mjpeg",
           "-framerate", String(opts.fps),
           "-i", "-",
-          "-c:v", "libx264",
-          "-preset", "fast",
-          "-crf", "18",
-          "-pix_fmt", "yuv420p",
+          ...codec.args,
           "-an",
           chunkPath,
         ],
@@ -372,27 +427,33 @@ async function renderParallel(chromium, opts, manifest) {
     }
   }
 
-  await Promise.all(Array.from({ length: maxWorkersOrOne(budget.maxWorkers) }, () => workerLoop()));
+  try {
+    await Promise.all(Array.from({ length: maxWorkersOrOne(budget.maxWorkers) }, () => workerLoop()));
 
-  const listFile = path.join(chunksDir, "concat.txt");
-  fs.writeFileSync(listFile, chunkPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n"));
+    const listFile = path.join(chunksDir, "concat.txt");
+    fs.writeFileSync(listFile, chunkPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n"));
 
-  execFileSync(
-    "ffmpeg",
-    [
-      "-y",
-      "-f", "concat",
-      "-safe", "0",
-      "-i", listFile,
-      "-i", opts.audio,
-      "-c:v", "copy",
-      "-c:a", "copy",
-      "-movflags", "+faststart",
-      "-shortest",
-      opts.out,
-    ],
-    { stdio: "ignore" }
-  );
+    execFileSync(
+      "ffmpeg",
+      [
+        "-y",
+        "-f", "concat",
+        "-safe", "0",
+        "-i", listFile,
+        "-i", opts.audio,
+        "-c:v", "copy",
+        "-c:a", "copy",
+        "-movflags", "+faststart",
+        "-shortest",
+        opts.out,
+      ],
+      { stdio: "ignore" }
+    );
+  } finally {
+    if (stage.cleanup) {
+      fs.rmSync(chunksDir, { recursive: true, force: true });
+    }
+  }
 
   console.log(`Parallel encode + mux finished in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   verifyMp4(opts.out, manifest);
