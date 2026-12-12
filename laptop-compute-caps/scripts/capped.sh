@@ -5,23 +5,30 @@
 #   - Unlocked idle 20-25m: 85% CPU / 80% RAM.
 #   - Screen locked (immediately) or unlocked idle >= 25m: 100% CPU / 85% RAM,
 #     thermally governed (steps down if CPU >= 85 C or NVMe composite >= 62 C),
-#     with disk >= 10 GiB and battery > 20% guardrails.
+#     with disk >= 35 GiB hard floor and battery > 20% guardrails.
 #   - Instant snap-back: governor polls every 2 s and immediately re-pins all
-#     PIDs/threads in cgroup.procs back to <= 50% CPU on unlock/input/mic.
+#     PIDs/threads in cgroup.procs back to <= 50% CPU on unlock/input/mic, and
+#     stops the job + sends a critical desktop notification if / drops below
+#     the free-space floor (default 35 GiB).
 #
-# Order: queue on a flock, wait while RAM use is above the start gate, sample the
-# current load, compute the caps, run the command in a systemd user scope (MemoryMax,
-# no swap), pinned with taskset to the least-busy CPUs, at nice 19 / ionice idle,
-# while a 2 s governor shrinks or regrows the CPU set as load, tier, and temps move.
+# Order: check free disk floor, queue on a flock, wait while RAM use is above the
+# start gate, sample the current load, compute the caps, run the command in a
+# systemd user scope (MemoryMax, no swap, cgroup v2 IOWeight + IOWriteBandwidthMax
+# on the root block device with safe fallback), pinned with taskset to the
+# least-busy CPUs, at nice 19 / ionice idle, while a 2 s governor shrinks or
+# regrows the CPU set as load, tier, temps, and free disk space move.
 # Caps and governor changes go to stderr. Exits with the command's exit code (137: killed at the cap).
 set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: capped.sh [--cpus N] [--mem SIZE] [--lock NAME] -- <cmd...>
-  --cpus N     upper bound of at most N CPUs (default: progressive 50/70/85/100% tier)
-  --mem SIZE   at most SIZE, IEC suffix K/M/G/T, e.g. 512M, 12G (default: 70-85% of RAM minus used)
-  --lock NAME  queue name (default: heavy, shared by every agent)
+usage: capped.sh [--cpus N] [--mem SIZE] [--lock NAME] [--min-free-gb N] [--io-write-max SIZE|off] [--io-weight N] -- <cmd...>
+  --cpus N              upper bound of at most N CPUs (default: progressive 50/70/85/100% tier)
+  --mem SIZE            at most SIZE, IEC suffix K/M/G/T, e.g. 512M, 12G (default: 70-85% of RAM minus used)
+  --lock NAME           queue name (default: heavy, shared by every agent)
+  --min-free-gb N       hard free-space floor on / in GiB; refuses to start and stops running job below N (default: 35; 0 disables)
+  --io-write-max SIZE   cgroup v2 IOWriteBandwidthMax for the root block device, e.g. 150M, or 'off' (default: 150M)
+  --io-weight N         cgroup v2 IOWeight 1..10000 (default: 10)
 The command sees CAPPED_CPUS, CAPPED_MEM (bytes) and OMP/MKL/OPENBLAS_NUM_THREADS.
 EOF
   exit "${1:-0}"
@@ -29,13 +36,16 @@ EOF
 log() { echo "capped: $*" >&2; }
 die() { log "$*"; exit 2; }
 
-want_cpus='' want_mem='' lock=heavy
+want_cpus='' want_mem='' lock=heavy min_free_gb=35 io_write_max=150M io_weight=10
 while [ $# -gt 0 ]; do
   case $1 in
-    --cpus|--mem|--lock) [ $# -ge 2 ] || die "$1 needs a value" ;;&
-    --cpus) want_cpus=$2; shift 2 ;;
-    --mem)  want_mem=$2;  shift 2 ;;
-    --lock) lock=$2;      shift 2 ;;
+    --cpus|--mem|--lock|--min-free-gb|--io-write-max|--io-weight) [ $# -ge 2 ] || die "$1 needs a value" ;;&
+    --cpus)         want_cpus=$2;    shift 2 ;;
+    --mem)          want_mem=$2;     shift 2 ;;
+    --lock)         lock=$2;         shift 2 ;;
+    --min-free-gb)  min_free_gb=$2;  shift 2 ;;
+    --io-write-max) io_write_max=$2; shift 2 ;;
+    --io-weight)    io_weight=$2;    shift 2 ;;
     -h|--help) usage 0 ;;
     --) shift; break ;;
     *) die "unknown option '$1'; put the command after --" ;;
@@ -50,6 +60,11 @@ if [ -n "$want_mem" ]; then
   want_mem_b=${want_mem_b%.*}
 fi
 [[ $lock =~ ^[A-Za-z0-9._-]+$ ]] || die "--lock wants a plain name, got '$lock'"
+[[ $min_free_gb =~ ^[0-9]+$ ]] || die "--min-free-gb wants a non-negative integer, got '$min_free_gb'"
+[[ $io_weight =~ ^[1-9][0-9]*$ ]] && [ "$io_weight" -le 10000 ] || die "--io-weight wants an integer 1..10000, got '$io_weight'"
+if [ "$io_write_max" != "off" ]; then
+  numfmt --from=iec "${io_write_max^^}" >/dev/null 2>&1 || die "--io-write-max wants a size like 150M or 'off', got '$io_write_max'"
+fi
 
 # Ensure session D-Bus is reachable from background/subagent shells.
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
@@ -86,10 +101,40 @@ mic_or_dictation_active() {
   return 1
 }
 
+free_disk_gb() {
+  df -Pk / 2>/dev/null | awk 'NR==2 {print int($4 / 1048576)}' || true
+}
+
+notify_disk_critical() {
+  local avail_gb="$1" phase="$2"
+  local title="NVMe disk space critical (${avail_gb} GiB free < ${min_free_gb} GiB floor)"
+  local body="capped.sh (${lock}): ${phase}. Free space on / is ${avail_gb} GiB (hard floor ${min_free_gb} GiB to prevent NVMe write amplification)."
+  log "CRITICAL: $title — $body"
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send -u critical -a "laptop-compute-caps" "$title" "$body" 2>/dev/null || true
+  fi
+}
+
+detect_root_block_dev() {
+  local src disk
+  src=$(findmnt -n -o SOURCE / 2>/dev/null || true)
+  [ -n "$src" ] || return 1
+  disk=$(lsblk -s -no PATH,TYPE "$src" 2>/dev/null | awk '$2 == "disk" {print $1; exit}' || true)
+  if [ -n "$disk" ] && [ -b "$disk" ]; then
+    printf '%s\n' "$disk"
+    return 0
+  fi
+  if [ -b "$src" ]; then
+    printf '%s\n' "$src"
+    return 0
+  fi
+  return 1
+}
+
 guardrails_tripped() {
   local free_gib d ps_type ac_online='' batt_pct=''
-  free_gib=$(df -Pk / 2>/dev/null | awk 'NR==2 {print int($4 / 1048576)}' || true)
-  if [[ "$free_gib" =~ ^[0-9]+$ ]] && [ "$free_gib" -lt 10 ]; then
+  free_gib=$(free_disk_gb)
+  if [ "$min_free_gb" -gt 0 ] && [[ "$free_gib" =~ ^[0-9]+$ ]] && [ "$free_gib" -lt "$min_free_gb" ]; then
     return 0
   fi
   for d in /sys/class/power_supply/*; do
@@ -202,6 +247,13 @@ read_temps_c() {
   printf '%d %d\n' "$cpu" "$nvme"
 }
 
+# 0. Hard free-disk-space floor on / to protect NVMe SSD health.
+start_free_gb=$(free_disk_gb)
+if [ "$min_free_gb" -gt 0 ] && [[ "$start_free_gb" =~ ^[0-9]+$ ]] && [ "$start_free_gb" -lt "$min_free_gb" ]; then
+  notify_disk_critical "$start_free_gb" "refusing to start heavy job"
+  exit 2
+fi
+
 # 1. One capped job at a time per queue. The lock lives in this shell, not the command.
 lock_dir=${XDG_CACHE_HOME:-$HOME/.cache}/capped
 mkdir -p "$lock_dir"
@@ -252,12 +304,37 @@ mem_budget=$(( total * ram_cap_pct / 100 - used ))
 mem=$mem_budget
 if [ -n "$want_mem" ] && [ "$want_mem_b" -lt "$mem" ]; then mem=$want_mem_b; fi
 
+# Probe cgroup v2 I/O throttling properties (with safe fallback if unsupported).
+io_props=()
+io_desc=()
+if systemd-run --user --scope --quiet --collect -p "IOWeight=$io_weight" true 2>/dev/null; then
+  io_props+=(-p "IOWeight=$io_weight")
+  io_desc+=("IOWeight=$io_weight")
+fi
+root_dev=$(detect_root_block_dev || true)
+if [ -n "$root_dev" ] && [ "$io_write_max" != "off" ]; then
+  if systemd-run --user --scope --quiet --collect -p "IOWriteBandwidthMax=$root_dev $io_write_max" true 2>/dev/null; then
+    io_props+=(-p "IOWriteBandwidthMax=$root_dev $io_write_max")
+    io_desc+=("IOWriteBandwidthMax=$root_dev $io_write_max")
+  fi
+fi
+user_cg_ctrls="/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers"
+io_ctrl_note="cgroup v2 io not delegated in user@.service"
+if [ -r "$user_cg_ctrls" ] && grep -qw 'io' "$user_cg_ctrls"; then
+  io_ctrl_note="cgroup v2 io active"
+fi
+io_summary="ionice idle"
+if [ "${#io_desc[@]}" -gt 0 ]; then
+  io_joined=$(printf ', %s' "${io_desc[@]}")
+  io_summary="${io_joined#, } ($io_ctrl_note) + ionice idle"
+fi
+
 iec() { numfmt --to=iec --format=%.1f "$1"; }
 asked=''
 [ -n "$want_cpus" ] && asked+=" asked $want_cpus CPUs,"
 [ -n "$want_mem" ] && asked+=" asked $want_mem RAM,"
-log "mode: $mode_label (cap ${cpu_cap_pct}% CPU / ${ram_cap_pct}% RAM); machine now: CPU $(awk -v b="$busy" 'BEGIN{printf "%.0f", b*100}')% ($busy_cpus of $ncpu CPUs busy), RAM $(( used * 100 / total ))% of $(iec "$total") used"
-log "job gets: $cpus CPUs [$cpulist], $(iec "$mem") RAM, no swap, nice 19, ionice idle;$asked budget $cpu_budget CPUs / $(iec "$mem_budget"), queue '$lock', CPU+thermal governor every 2 s"
+log "mode: $mode_label (cap ${cpu_cap_pct}% CPU / ${ram_cap_pct}% RAM); machine now: CPU $(awk -v b="$busy" 'BEGIN{printf "%.0f", b*100}')% ($busy_cpus of $ncpu CPUs busy), RAM $(( used * 100 / total ))% of $(iec "$total") used, disk / ${start_free_gb:-?} GiB free (floor ${min_free_gb} GiB)"
+log "job gets: $cpus CPUs [$cpulist], $(iec "$mem") RAM, no swap, nice 19, $io_summary;$asked budget $cpu_budget CPUs / $(iec "$mem_budget"), queue '$lock', CPU+thermal+disk governor every 2 s"
 
 # 4. Live CPU + thermal governor. Every 2 s it measures whole-machine CPU,
 #    progressive away tier (50% -> 70% -> 85% -> 100%), and CPU/NVMe temps.
@@ -271,7 +348,7 @@ machine_ticks() { awk '/^cpu /{t = 0; for (i = 2; i <= 9; i++) t += $i; print t,
 govern() {
   set +e
   local cg='' k=$cpus new list pm drop p t0 i0 t1 i1 nap=''
-  local tier cpu_pct _ram_pct hi lo ceiling cpu_c nvme_c hot cool reason
+  local tier cpu_pct _ram_pct hi lo ceiling cpu_c nvme_c hot cool reason avail_gb
   trap 'kill "$nap" 2>/dev/null; exit 0' TERM
   for _ in $(seq 50); do
     cg=$(systemctl --user show -p ControlGroup --value "$unit.scope" 2>/dev/null)
@@ -283,6 +360,20 @@ govern() {
   read -r t0 i0 < <(machine_ticks)
   while kill -0 $$ 2>/dev/null && [ -e "$cg/cgroup.procs" ]; do
     sleep 2 & nap=$!; wait "$nap"
+    if [ "$min_free_gb" -gt 0 ]; then
+      avail_gb=$(free_disk_gb)
+      if [[ "$avail_gb" =~ ^[0-9]+$ ]] && [ "$avail_gb" -lt "$min_free_gb" ]; then
+        notify_disk_critical "$avail_gb" "stopping running job to protect NVMe SSD"
+        systemctl --user kill --signal=TERM "$unit.scope" 2>/dev/null || true
+        while read -r p; do kill -TERM "$p" 2>/dev/null || true; done < "$cg/cgroup.procs" 2>/dev/null
+        sleep 3
+        if [ -e "$cg/cgroup.procs" ]; then
+          systemctl --user kill --signal=KILL "$unit.scope" 2>/dev/null || true
+          while read -r p; do kill -KILL "$p" 2>/dev/null || true; done < "$cg/cgroup.procs" 2>/dev/null
+        fi
+        return 0
+      fi
+    fi
     read -r t1 i1 < <(machine_ticks)
     [ "$t1" -gt "$t0" ] || continue
     pm=$(( (t1 - t0 - (i1 - i0)) * 1000 / (t1 - t0) )); t0=$t1 i0=$i1   # machine busy, per mille
@@ -341,7 +432,8 @@ govern 9>&- </dev/null >&2 &
 gov=$!
 trap 'kill "$gov" 2>/dev/null || true' EXIT
 rc=0
-systemd-run --user --scope --quiet --collect --unit="$unit" -p MemoryMax="$mem" -p MemorySwapMax=0 -- \
+systemd-run --user --scope --quiet --collect --unit="$unit" \
+  -p MemoryMax="$mem" -p MemorySwapMax=0 "${io_props[@]}" -- \
   taskset -c "$cpulist" nice -n 19 ionice -c3 "$@" 9>&- || rc=$?
 kill "$gov" 2>/dev/null; wait "$gov" 2>/dev/null || true
 if [ "$rc" -eq 137 ]; then

@@ -102,19 +102,42 @@ Fix any defect in `scene_player.html` and re-run `--stills` until every frame pa
 
 Done when every scene still has been inspected and passed with zero visual or console defects.
 
-### 5. Render the 1080p MP4 at full speed
+### 5. Render the 1080p MP4 (Colab GPU first, capped + RAM-staged locally)
 
-Elhaam authorized a standing high-utilization render posture specifically for `explainer-video` renders, overriding the default 50% `laptop-compute-caps` limit. Render as fast as possible using parallel per-scene workers across ~80% to 85% of logical CPUs while reserving 2 to 3 logical CPUs and safe RAM headroom so the laptop stays responsive and never enters swap or OOM.
+Offload heavy Chromium + `ffmpeg` rendering to a **Google Colab GPU** whenever `~/.local/bin/colab` is available, instead of burning local CPU + software-WebGL (`swiftshader`) cycles and writing multi-gigabyte render streams to the laptop NVMe SSD.
 
-`render_video.mjs` applies this parallel budget by default (auto-sizing concurrent Chrome + `ffmpeg` scene workers from logical CPU count and `MemAvailable`, leaving 2 to 3 CPUs and at least 4 GiB RAM free):
+#### Preferred path: Google Colab GPU offload
+
+1. Start or reuse a Colab GPU session (`L4`, `G4`, or `T4`):
+   ```bash
+   ~/.local/bin/colab new --gpu L4 -s explainer-render
+   ```
+2. Upload the minimal render bundle (`scene_player.html`, `manifest.json`, `audio/narration_master.m4a`, and `~/.agents/skills/explainer-video/scripts/render_video.mjs`) via `colab upload -s explainer-render <local> <remote>` (or as a single tarball extracted on the VM).
+3. Run the render on the Colab GPU with `--gpu` (auto-probing `h264_nvenc` and falling back to `libx264` if unavailable):
+   ```bash
+   ~/.local/bin/colab exec -s explainer-render --timeout 0 \
+     '!node /content/render_video.mjs --work-dir /content/work --out /content/out.mp4 --gpu'
+   ```
+4. Download the verified MP4 and release the VM:
+   ```bash
+   ~/.local/bin/colab download -s explainer-render /content/out.mp4 <output.mp4>
+   ~/.local/bin/colab stop -s explainer-render
+   ```
+
+#### Local fallback (when Colab is unavailable or offline)
+
+When rendering on the laptop, run through `capped.sh` and stage intermediate files in RAM (`/dev/shm`) so the NVMe SSD stays protected by the 35 GiB free-space floor, cgroup v2 I/O throttling, and CPU/RAM/thermal caps:
 
 ```bash
-node ~/.agents/skills/explainer-video/scripts/render_video.mjs \
-  --work-dir <work-dir> \
-  --out <output.mp4>
+~/.agents/skills/laptop-compute-caps/scripts/capped.sh -- \
+  node ~/.agents/skills/explainer-video/scripts/render_video.mjs \
+    --work-dir /dev/shm/explainer-<slug> \
+    --out <output.mp4>
 ```
 
-Check `free -h` first if other heavy jobs are already running; pass `--workers N` if you need to trim concurrency further, or fall back to single-stream encoding through `~/.agents/skills/laptop-compute-caps/scripts/capped.sh -- node ... --single` only when the user explicitly asks to throttle.
+- `render_video.mjs` automatically stages parallel `chunks/` in `/dev/shm` whenever `>= 2 GiB` is free there (override with `--stage-dir <dir>`) and deletes the staging directory after muxing, so only the final MP4 touches the SSD.
+- When `<work-dir>` itself is placed in `/dev/shm/explainer-<slug>`, remove it after verifying `<output.mp4>`.
+- Pass `--workers N` or `--single` if you need to reduce concurrency further while sharing the laptop.
 
 Done when the script exits 0 and prints the post-render `ffprobe` and decode verification receipt.
 
