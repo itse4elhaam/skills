@@ -1,6 +1,6 @@
 # Sample round: retrying webhooks
 
-What one board says, in order. The look comes from html-taste and the content in front of you.
+What one board says, in order. The look comes from `impeccable` and the content in front of you.
 
 ## Heard
 

@@ -1,6 +1,7 @@
 ---
 name: html-taste
-description: Choose the layout and visual treatment when creating or revising an agent-authored HTML explainer, report, comparison, visualization, or interactive demo.
+description: Legacy HTML composition notes (superseded by impeccable for all HTML design except Postplan and truedevs-design). Invoke only if explicitly requested.
+disable-model-invocation: true
 ---
 
 Find the part of the material the reader came to see. Work with the actual names, values, images, or states. Give the most revealing detail enough space to be understood. A long label, a tie, or a missing observation can change which composition works.

@@ -4,10 +4,10 @@ Load the section named by `SKILL.md` only when that step is active.
 
 ## Page requirements
 
-These keep the dossier working wherever it opens. Use [editorial-html/references/standalone.md](../editorial-html/references/standalone.md) as the default visual system for full-browser dossiers, paired with `html-taste` for composition.
+These keep the dossier working wherever it opens. Use the `impeccable` skill (Read mode) as the default visual system for standalone dossiers; for Postplan pages, use `html-communication` with [editorial-html/references/standalone.md](../editorial-html/references/standalone.md).
 
-- Dependencies: inline all CSS and JavaScript; load no external scripts. Google Fonts (`Newsreader`, `Inter`, `JetBrains Mono`) are allowed with clean system fallbacks (`Georgia, serif`, system sans, `ui-monospace`) so offline files remain legible.
-- Themes: warm paper light (`#FAF9F5`) and soft charcoal dark (`#121215`) via CSS variables, switched with `data-theme` and a visible toggle (avoid pure `#000` / `#fff`).
+- Dependencies: inline all CSS and JavaScript; load no external scripts. Web fonts are allowed only with clean system fallbacks so offline files remain legible.
+- Themes: support light and dark mode via CSS variables, switched with `data-theme` and a visible toggle (avoid pure `#000` / `#fff`).
 - Structure: semantic landmarks and ordered headings, with a stable `id` on every `h2` and `h3`; tables only for tabular data.
 - Links: distinguishable without color alone.
 - Print: readable on white paper, with chrome hidden and external URLs shown.
