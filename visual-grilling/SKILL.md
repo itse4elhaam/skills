@@ -39,7 +39,7 @@ Read [`sample-round.md`](sample-round.md) once per session. It is the content of
 
 A fact you found that undercuts the brief gets its own card, asked first. A card whose scene needs a lookup still running waits for a later board.
 
-Design the board with [html-taste](../html-taste/SKILL.md) for this round's content. The user reads it once and answers aloud, so make each option's spoken name the largest word on its option, and say your pick with its reason, the user's proposal and each guess in words beside what they describe. Settle a layout on the session's first board and keep it, so the user finds each part in the same place every round. Words on the board are labels and captions of a sentence or two. A point that needs a paragraph still needs a drawing.
+Design the board with the `impeccable` skill for this round's content. The user reads it once and answers aloud, so make each option's spoken name the largest word on its option, and say your pick with its reason, the user's proposal and each guess in words beside what they describe. Settle a layout on the session's first board and keep it, so the user finds each part in the same place every round. Words on the board are labels and captions of a sentence or two. A point that needs a paragraph still needs a drawing.
 
 The user answers by dictating the next message, so the board has no inputs.
 
