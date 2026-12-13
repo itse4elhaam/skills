@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Generate per-beat neural voiceovers via edge-tts, synthesize a warm editorial
-ambient chord bed, master to -16 LUFS / -1.5 dBTP, and emit manifest.json with
+"""Generate per-beat neural voiceovers via edge-tts, synthesize an ambient
+chord bed, master to -16 LUFS / -1.5 dBTP, and emit manifest.json with
 exact scene and beat timestamps."""
 
 from __future__ import annotations
