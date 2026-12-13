@@ -1,43 +1,47 @@
 ---
 name: explainer-video
-description: Create voiced 1080p motion-graphics explainer videos from an article, Postplan, report, or dossier. Use when turning written analysis into a narrated warm-paper editorial MP4 with animated scenes, synced captions, ambient chord bed, and emphasis choreography.
+description: Create voiced 1080p motion-graphics explainer videos from articles, reports, Postplans, or dossiers. Use when turning written analysis into a narrated MP4 with beat-synced animated scenes and captions.
 ---
 
 # Explainer video
 
-Turn a written report, Postplan, audit, or dossier into a voiced 1920x1080 30fps editorial motion-graphics MP4. Warm-paper aesthetic, neural narration with an ambient chord bed mastered to broadcast loudness, bespoke animated scenes, and deliberate emphasis on the points that matter.
+Turn a written report, article, Postplan, audit, or dossier into a voiced 1920x1080 30fps motion-graphics MP4 with mastered neural narration, beat-synced visuals and captions, and verified video output.
 
-Scripts and starter files live inside this skill directory (`~/.agents/skills/explainer-video/`). Put per-video working files in a scratch directory and write the finished MP4 where the user expects it.
+Scripts and the unstyled player harness live in `~/.agents/skills/explainer-video/`. Put per-video working files in a scratch directory and write the final MP4 where the user expects it.
 
-## Explanation depth and emphasis
+## Visual direction
 
-A good explainer does not race through numbers. Listeners absorb logic when every claim has room to land and the screen directs their eyes to the exact element being spoken about.
+Design a cohesive visual system fresh for each video so the look fits the subject, audience, and tone. Pick palette, typography, layout, caption presentation, visual forms, and motion language for the piece at hand. Vary visual compositions across adjacent scenes so every claim gets a visual matched to its point.
 
-- **Pair every headline number with its mechanism and an example.** State the figure, explain why it happens in plain language, and ground it in one concrete example or analogy before moving on.
-- **Script deliberate vocal emphasis.** Split each scene in `scenes.json` into `beats`. Place a `pause_before` of `0.35` to `0.5` seconds immediately before a punchline number or verdict so the pause is real silence in the audio track. Alternate short verdict sentences with measured explanation sentences, and signpost the decisive point directly ("Here is the number that matters.").
-- **Choreograph visual emphasis to beat timestamps.** Sync progressive reveals to `beatRev(sc, beatIdx, t)` instead of dumping the whole layout on frame 1. While a beat discusses one card, bar, or callout, spotlight it with `.is-focused` and dim neighboring elements with `.is-dimmed` (`opacity: 0.4`). Draw SVG threshold lines, rings, or pointer arrows directly onto the critical bar or metric.
-- **Write for the ear, then apply `unslop`.** Write spoken phrasing that Edge TTS reads cleanly: spell out awkward symbols, avoid slashes or raw code paths in narration, and cut filler or AI phrasing from both narration and on-screen headlines.
+## Narrative and emphasis
+
+Listeners absorb an argument when each claim has room to land and the visual directs attention to what the narrator names.
+
+- **Pair headline numbers with mechanism and example.** State the figure, explain why it happens in plain speech, and ground it in one concrete example or analogy before moving on.
+- **Script deliberate vocal pauses.** Split each scene in `scenes.json` into `beats`. Add a `pause_before` of `0.35` to `0.5` seconds right before a decisive number or verdict so the pause is real silence in the audio track. Alternate short verdict lines with measured explanation lines, and signpost the decisive point directly.
+- **Sync visual reveals and focus to beats.** Reveal elements and shift visual focus on `manifest.json` beat timestamps as the narrator reaches each point. Return focus to the full composition on overview and closing beats.
+- **Write for the ear, then apply `unslop`.** Spell out symbols Edge TTS misreads, keep raw slashes and file paths out of spoken lines, keep on-screen copy scannable, and cut filler or AI phrasing from both narration and on-screen text.
 
 ## Workflow
 
-### 1. Plan the story and emphasis map
+### 1. Plan scenes and beats
 
-Read the source material and map 6 to 10 scenes in decision order: opening verdict, core mechanism, supporting evidence, concrete failure or comparison, and execution plan.
+Read the source material and map 6 to 10 scenes in decision order: opening verdict, core mechanism, supporting evidence, concrete comparison or failure, and action plan.
 
 For each scene, decide:
-- One bespoke visual archetype from [references/visual-system.md](references/visual-system.md) (KPI count-up cards, proportional funnel, horizontal bar race, split comparison, SVG chart, before/after card diff, live UI mockup, or sequential roadmap). Every beat gets a purposeful visual rather than a generic bullet slide.
-- The `beats` sequence inside the scene: setup beat, mechanism beat, concrete example beat, and punchline beat with `pause_before`.
-- Which element is spotlighted during each beat and which elements dim.
+- The headline takeaway and visual concept fitted to that claim.
+- The ordered `beats` inside the scene: setup, mechanism, concrete example, and punchline with `pause_before`.
+- Which element receives focus during each beat.
 
-Done when every scene has a headline conclusion, a chosen visual archetype, its sub-beats, and its spotlight target.
+Done when every scene has a headline conclusion, ordered beats, a visual concept, and per-beat focus targets.
 
-### 2. Write `scenes.json` and generate mastered audio
+### 2. Write `scenes.json` and build mastered audio
 
 Write `<work-dir>/scenes.json` following this schema:
 
 ```json
 {
-  "title": "Short Broadcast Title",
+  "title": "Short Title",
   "subtitle": "Date or Scope",
   "voice": "en-US-AndrewMultilingualNeural",
   "rate": "+4%",
@@ -58,7 +62,7 @@ Write `<work-dir>/scenes.json` following this schema:
 }
 ```
 
-Use `rate` between `+4%` and `+5%` and `pad_after: 1.4` on the final scene. Generate per-beat neural TTS (`uvx --from edge-tts edge-tts`), the warm ambient chord bed, `-16 LUFS / -1.5 dBTP` mastered AAC audio, and exact scene and beat timings in `manifest.json`:
+Use `rate` between `+4%` and `+5%`, and `pad_after: 1.4` on the final scene. Generate per-beat neural TTS via `uvx --from edge-tts edge-tts`, mix the ambient chord bed or pass `--no-bed` to skip it, master to `-16 LUFS / -1.5 dBTP` AAC, and emit exact scene and beat timings in `manifest.json`:
 
 ```bash
 python3 ~/.agents/skills/explainer-video/scripts/build_audio.py \
@@ -70,20 +74,23 @@ The script hashes each beat's `(voice, rate, text)` so reruns only regenerate ed
 
 Done when `manifest.json` and `audio/narration_master.m4a` exist and the printed scene durations match your pacing target.
 
-### 3. Author `scene_player.html`
+### 3. Build `scene_player.html`
 
-Read [references/visual-system.md](references/visual-system.md) for exact tokens, typography scale, scene archetypes, and emphasis primitives. Copy [assets/scene_shell.html](assets/scene_shell.html) to `<work-dir>/scene_player.html` and implement one renderer per scene ID inside `RENDERERS`.
+Write `<work-dir>/scene_player.html` with a visual system designed for this video. Copy the unstyled technical harness [assets/scene_shell.html](assets/scene_shell.html) if you want starter `manifest.json` timing helpers (`activeScene`, `activeBeat`, `beatProgress`, `captionSlice`), or author the file directly against the runtime contract below.
 
-Keep these invariants in `scene_player.html`:
-- Canvas locked to `1920x1080` on warm editorial paper `#FAF9F5` with `Newsreader`, `Inter`, and `JetBrains Mono` tabular figures.
-- Top accent progress rail, numbered chapter pills matching `kickerFor(sc, label)` (`01..0N`), live timer, and bottom dark caption pill synced to the active beat.
-- Zero external runtime dependencies beyond Google Fonts (which the renderer awaits via `document.fonts.ready`).
+Runtime contract expected by `render_video.mjs`:
+- **Fixed 1080p frame.** Lock the document to `1920x1080` with `overflow: hidden`. Chromium renders with viewport `1920x1080` and `deviceScaleFactor: 1`.
+- **Required globals.** Expose `window.initVideo(manifest)` and `window.renderAt(t)`. The renderer loads `file://<work-dir>/scene_player.html`, waits for `networkidle` and `document.fonts.ready`, calls `window.initVideo(manifest)` once, then calls `window.renderAt(t)` with timestamp `t` in seconds from `0` to `manifest.total_duration`.
+- **Deterministic random-access frames.** Compute every visual state purely from `(manifest, t)` inside `window.renderAt(t)`. Both `--stills` and parallel scene workers jump directly to arbitrary timestamps without rendering earlier frames, so drive motion from `t` instead of CSS animations, CSS transitions, or `requestAnimationFrame`.
+- **Manifest schema.** `manifest` supplies `title`, `subtitle`, `total_duration`, and `scenes[]`. Each scene provides `index`, `number`, `id`, `chapter`, `title`, `text`, `start`, `voice_start`, `voice_end`, `end`, `duration`, and `beats[]`, where each beat provides `index`, `id`, `text`, `start`, `voice_start`, `voice_end`, `end`, and `duration`.
+- **Self-contained runtime.** Keep external runtime dependencies limited to web fonts awaited through `document.fonts.ready`. Any `console.error` or uncaught page error fails the render.
+- **Beat-synced visuals and captions.** Tie element reveals, focus shifts, and readable captions to the active beat window, holding captions clean during `pause_before` silence.
 
-Done when every scene in `scenes.json` has a matching renderer in `RENDERERS` with progressive beat reveals and spotlight emphasis wired to `activeBeat(sc, t)`.
+Done when `<work-dir>/scene_player.html` satisfies the runtime contract and renders every scene in `scenes.json` with beat-synced visuals and captions.
 
-### 4. Run the visual QA gate on stills
+### 4. Run visual QA on stills
 
-Render keyframe PNGs before encoding video. Use `--stills` for one still per scene, or add `--still-beats` to inspect every emphasis beat inside multi-beat scenes:
+Render keyframe PNGs before encoding video. Pass `--stills` for one still per scene, or `--still-beats` to inspect every beat inside multi-beat scenes:
 
 ```bash
 node ~/.agents/skills/explainer-video/scripts/render_video.mjs \
@@ -91,29 +98,29 @@ node ~/.agents/skills/explainer-video/scripts/render_video.mjs \
   --stills
 ```
 
-Inspect every generated PNG visually. Check:
-- Zero text clipping, card overflow, or overlap with the header or bottom caption bar.
-- Chapter pill numbers match each slide kicker (`01..0N`).
-- Every chart label, axis value, and callout arrow reads cleanly at 1080p.
-- Spotlighted elements stand out clearly while dimmed siblings stay readable.
+Inspect every generated PNG visually. Verify:
+- Zero text clipping, overflow, or colliding layers across the 1920x1080 frame.
+- All headlines, labels, data values, callouts, and captions read cleanly at 1080p with clear contrast.
+- Any scene numbering, progress indicator, or chapter cue matches the active scene.
+- Active focus elements stand out clearly while secondary elements stay readable.
 - Zero browser console or page errors printed by the script.
 
-Fix any defect in `scene_player.html` and re-run `--stills` until every frame passes.
+Fix defects in `scene_player.html` and rerun `--stills` until every frame passes.
 
-Done when every scene still has been inspected and passed with zero visual or console defects.
+Done when every still has been inspected and passes with zero visual or console defects.
 
-### 5. Render the 1080p MP4 (Colab GPU first, capped + RAM-staged locally)
+### 5. Render the 1080p MP4
 
-Offload heavy Chromium + `ffmpeg` rendering to a **Google Colab GPU** whenever `~/.local/bin/colab` is available, instead of burning local CPU + software-WebGL (`swiftshader`) cycles and writing multi-gigabyte render streams to the laptop NVMe SSD.
+Offload Chromium and `ffmpeg` rendering to a Google Colab GPU whenever `~/.local/bin/colab` is available, instead of burning local CPU and software WebGL cycles or writing multi-gigabyte intermediate streams to the laptop NVMe SSD.
 
 #### Preferred path: Google Colab GPU offload
 
-1. Start or reuse a Colab GPU session (`L4`, `G4`, or `T4`):
+1. Start or reuse a Colab GPU session on `L4`, `G4`, or `T4`:
    ```bash
    ~/.local/bin/colab new --gpu L4 -s explainer-render
    ```
-2. Upload the minimal render bundle (`scene_player.html`, `manifest.json`, `audio/narration_master.m4a`, and `~/.agents/skills/explainer-video/scripts/render_video.mjs`) via `colab upload -s explainer-render <local> <remote>` (or as a single tarball extracted on the VM).
-3. Run the render on the Colab GPU with `--gpu` (auto-probing `h264_nvenc` and falling back to `libx264` if unavailable):
+2. Upload the minimal render bundle consisting of `scene_player.html`, `manifest.json`, `audio/narration_master.m4a`, and `~/.agents/skills/explainer-video/scripts/render_video.mjs` via `colab upload -s explainer-render <local> <remote>`, or as a tarball extracted on the VM.
+3. Run the render on the Colab GPU with `--gpu`, which probes `h264_nvenc` and falls back to `libx264` if unavailable:
    ```bash
    ~/.local/bin/colab exec -s explainer-render --timeout 0 \
      '!node /content/render_video.mjs --work-dir /content/work --out /content/out.mp4 --gpu'
@@ -124,9 +131,9 @@ Offload heavy Chromium + `ffmpeg` rendering to a **Google Colab GPU** whenever `
    ~/.local/bin/colab stop -s explainer-render
    ```
 
-#### Local fallback (when Colab is unavailable or offline)
+#### Local fallback
 
-When rendering on the laptop, run through `capped.sh` and stage intermediate files in RAM (`/dev/shm`) so the NVMe SSD stays protected by the 35 GiB free-space floor, cgroup v2 I/O throttling, and CPU/RAM/thermal caps:
+When Colab is unavailable or offline, run through `capped.sh` and stage working files in RAM at `/dev/shm` so the NVMe SSD stays protected by the 35 GiB free-space floor, cgroup v2 I/O throttling, and CPU, RAM, and thermal caps:
 
 ```bash
 ~/.agents/skills/laptop-compute-caps/scripts/capped.sh -- \
@@ -135,16 +142,16 @@ When rendering on the laptop, run through `capped.sh` and stage intermediate fil
     --out <output.mp4>
 ```
 
-- `render_video.mjs` automatically stages parallel `chunks/` in `/dev/shm` whenever `>= 2 GiB` is free there (override with `--stage-dir <dir>`) and deletes the staging directory after muxing, so only the final MP4 touches the SSD.
-- When `<work-dir>` itself is placed in `/dev/shm/explainer-<slug>`, remove it after verifying `<output.mp4>`.
-- Pass `--workers N` or `--single` if you need to reduce concurrency further while sharing the laptop.
+- `render_video.mjs` stages parallel `chunks/` in `/dev/shm` automatically when at least `2 GiB` is free there. Override with `--stage-dir <dir>`. It deletes the auto-created staging directory after muxing so only the final MP4 writes to the SSD.
+- When `<work-dir>` lives in `/dev/shm/explainer-<slug>`, delete it after verifying `<output.mp4>`.
+- Pass `--workers N` or `--single` to lower concurrency while sharing the laptop.
 
 Done when the script exits 0 and prints the post-render `ffprobe` and decode verification receipt.
 
 ### 6. Verify and deliver
 
-`render_video.mjs` automatically verifies the finished MP4 with `ffprobe` (1920x1080 `h264` `yuv420p` video + `aac` audio, duration match) and runs a midpoint decode check. Confirm those checks passed, then deliver the video:
+`render_video.mjs` verifies the finished MP4 with `ffprobe`, checking for `1920x1080` `h264` `yuv420p` video, `aac` audio, and duration match, then runs a midpoint decode check. Confirm those checks passed, then deliver the video:
 - In T3 Code, embed the MP4 inline with Markdown image syntax using its absolute path: `![Explainer title](/abs/path/to/video.mp4)`.
-- Include a concise summary of runtime, scene count, and where the output file lives.
+- Include a concise summary of runtime, scene count, and output path.
 
 Done when the verified MP4 is embedded or handed over at its absolute path.
