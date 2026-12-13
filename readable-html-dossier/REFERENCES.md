@@ -4,7 +4,7 @@ Load the section named by `SKILL.md` only when that step is active.
 
 ## Page requirements
 
-These keep the dossier working wherever it opens. Use the `impeccable` skill (Read mode) as the default visual system for standalone dossiers; for Postplan pages, use `html-communication` with [editorial-html/references/standalone.md](../editorial-html/references/standalone.md).
+These keep the dossier working wherever it opens. Default to Postplan pages styled with [editorial-html/references/standalone.md](../editorial-html/references/standalone.md) and published via `html-communication` (see `postplan-html-default`); for explicit local-only dossiers, use the `impeccable` skill (Read mode).
 
 - Dependencies: inline all CSS and JavaScript; load no external scripts. Web fonts are allowed only with clean system fallbacks so offline files remain legible.
 - Themes: support light and dark mode via CSS variables, switched with `data-theme` and a visible toggle (avoid pure `#000` / `#fff`).

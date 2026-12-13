@@ -1,9 +1,9 @@
 ---
 name: show-me
-description: Use when the user asks for an explanation. In T3 Code, deliver it as inline HTML by default.
+description: Use when the user asks for a quick explanation or small diagram inline in T3 Code. For full HTML reports, plans, reviews, dossiers, comparisons, or visual write-ups, route to Postplan via postplan-html-default.
 ---
 
-Honor the user's requested format. Otherwise, in T3 Code, explain the topic in self-contained HTML and show it in the thread.
+Honor the user's requested format. For full HTML documents, reports, plans, reviews, dossiers, comparisons, or visual write-ups, publish a Postplan page via `postplan-html-default` (`editorial-html` + `html-communication`) instead of rendering inline. Otherwise, for a quick explanation or small diagram in T3 Code, explain the topic in self-contained inline HTML and show it in the thread.
 
 Before writing inline HTML, use the `impeccable` skill for visual design and layout (Read mode for explainers and briefs, kept self-contained for the `728px` T3 Code thread frame).
 
