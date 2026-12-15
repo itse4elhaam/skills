@@ -120,3 +120,7 @@ When the reader is choosing, prioritizing, or reviewing options, turn the page i
 - **Live derived UI:** Clicking a card's decision button (for example `Priority` / `Keep` / `Skip`) updates card border highlight, KPI counts, sidebar summary, comparison matrix row, and a dark high-contrast export summary box (`background: var(--ink); color: var(--bg)`) in place.
 - **URL-hash state persistence:** Postplan sandboxes block `localStorage` and cookies. Encode votes, notes, and theme as base64url JSON in `location.hash` (`#v1=...`) via `history.replaceState` so selections survive reloads and can be shared through a "Copy share link" button.
 - **Print stylesheet:** Hide `.topbar`, `.sidebar`, `.toolbar`, vote controls, `.export-box`, and `.mobile-nav` under `@media print`, switch to white background and black ink, and set `break-inside: avoid` on cards.
+
+## Mermaid diagrams (hand-drawn)
+
+When a page includes a Mermaid diagram, use the Mermaid v11 `look: 'handDrawn'` Excalidraw-style configuration (warm paper light / soft charcoal dark palette, handwritten label font) in [show-me/references/mermaid-handdrawn.md](../../show-me/references/mermaid-handdrawn.md). Because Postplan blocks external `<script src>`, pre-render Mermaid diagrams to inline `<svg>` before uploading to Postplan.
