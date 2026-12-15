@@ -4,16 +4,13 @@ Load the section named by `SKILL.md` only when that step is active.
 
 ## Page requirements
 
-These keep the dossier working wherever it opens. Use the `impeccable` skill (Read mode) for all visual design and layout; publish to Postplan via `html-communication` by default (see `postplan-html-default`).
+These keep the dossier working wherever it opens. Leave all visual design, typography, color, and layout to `impeccable` (Read mode); publish to Postplan via `html-communication` by default (see `postplan-html-default`).
 
 - Dependencies: inline all CSS and JavaScript; load no external scripts. Web fonts are allowed only with clean system fallbacks so offline files remain legible.
-- Themes: support light and dark mode via CSS variables, switched with `data-theme` and a visible toggle (avoid pure `#000` / `#fff`).
 - Structure: semantic landmarks and ordered headings, with a stable `id` on every `h2` and `h3`; tables only for tabular data.
-- Links: distinguishable without color alone.
-- Print: readable on white paper, with chrome hidden and external URLs shown.
-- Text size floors: body text minimum `16px`; metadata, labels, and mono tags minimum `12px` (`14px` for interactive controls). When a control's text would fall below the floor, enlarge the control rather than shrinking the text.
-- Narrow widths: no page-level horizontal overflow at 375px or at 200% zoom. Inline SVG scales with `viewBox`, so a wide diagram shrinks its labels on a phone; keep labels at 14px or larger at 375px by laying the diagram out vertically or letting it scroll inside its own container. Wide tables scroll inside their container too.
-- Focus and motion: visible keyboard focus, and no animation under `prefers-reduced-motion`.
+- Print: readable when printed, with interactive chrome hidden and external URLs shown.
+- Narrow widths: no page-level horizontal overflow at 375px or at 200% zoom; wide diagrams and tables scroll inside their own containers.
+- Focus and motion: visible keyboard focus, and respect `prefers-reduced-motion`.
 
 ## Reading progress tracker
 
