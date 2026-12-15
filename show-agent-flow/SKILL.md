@@ -52,5 +52,5 @@ Deliver two artifacts together:
 
 ### Output format
 
-- **In T3 Code:** use the `impeccable` skill for HTML design, then render as self-contained inline HTML via `show-me` (`html_preview`, then `html_render` with the reported `contentHeight`). Include a clean inline SVG state chart and structured findings. Keep the accompanying chat message brief.
-- **Outside T3 Code (or when inline HTML is unavailable):** emit a Mermaid `stateDiagram-v2` code block followed by a concise Markdown findings table.
+- **Default (everywhere, including T3 Code):** emit a concise Markdown Mermaid `stateDiagram-v2` code block followed by a concise Markdown findings table.
+- **When the user explicitly asks for HTML:** render inline via `show-me` (`html_preview` + `html_render` using Mermaid v11 `look: 'handDrawn'` from [show-me/references/mermaid-handdrawn.md](../show-me/references/mermaid-handdrawn.md) or inline SVG), or publish to Postplan via `postplan-html-default` for a full dossier.
