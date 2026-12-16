@@ -1,0 +1,62 @@
+"""Local stdio MCP. Install mcp==1.30.0 in a dedicated virtual environment."""
+import json
+import os
+import re
+from pathlib import Path
+
+import httpx
+from mcp.server.fastmcp import FastMCP
+
+server = FastMCP("work-chat")
+policy = Path.home() / ".config/work-chat/permissions.json"
+
+
+def allowed(platform, key, title):
+    rules = json.loads(policy.read_text()) if policy.exists() else {}
+    decision = rules.get(platform, {}).get(key)
+    if decision is not None:
+        return decision == "allow"
+    return bool(re.search(r"true[ _-]*devs", title, re.I))
+
+
+def get(path, **params):
+    token = os.getenv("DISCORD_BOT_TOKEN")
+    if not token:
+        raise ValueError("Discord bot is not connected")
+    response = httpx.get("https://discord.com/api/v10" + path, params=params,
+                         headers={"Authorization": "Bot " + token}, timeout=15)
+    response.raise_for_status()
+    return response.json()
+
+
+def snowflake(value):
+    if not re.fullmatch("[0-9]{1,20}", value):
+        raise ValueError("Expected a Discord ID")
+    return value
+
+
+@server.tool()
+def channels(guild_id: str) -> list[dict]:
+    """List allowed text and announcement channels for a Discord server ID."""
+    return [{"id": c["id"], "name": c["name"]}
+            for c in get(f"/guilds/{snowflake(guild_id)}/channels")
+            if c["type"] in (0, 5) and allowed("discord", c["id"], c["name"])]
+
+
+@server.tool()
+def history(channel_id: str, before: str = "", query: str = "") -> dict:
+    """Read one Discord page, optionally filtering text. Paginate using next_before."""
+    path = "/channels/" + snowflake(channel_id)
+    channel = get(path)
+    if channel["type"] not in (0, 5, 10, 11, 12) or not allowed(
+            "discord", channel_id, channel.get("name", "")):
+        raise ValueError("Chat is outside the approved scope")
+    page = get(path + "/messages", limit=100, **({"before": snowflake(before)} if before else {}))
+    return {"next_before": page[-1]["id"] if len(page) == 100 else None,
+            "messages": [{"author": m["author"]["username"], "text": m["content"],
+                          "time": m["timestamp"], "id": m["id"]}
+                         for m in page if query.casefold() in m["content"].casefold()]}
+
+
+if __name__ == "__main__":
+    server.run()
