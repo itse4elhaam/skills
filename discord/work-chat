@@ -1,4 +1,0 @@
-#!/bin/sh
-set -eu
-launcher=$(readlink -f -- "$0")
-exec "$HOME/.local/share/truedevs-chat/venv/bin/python" -B "$(dirname -- "$launcher")/work_chat.py" "$@"
