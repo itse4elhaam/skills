@@ -76,4 +76,4 @@ Lead with a verdict of one or two sentences: the decision, the culprit, and whet
 4. **Smallest flip**: the change, where it belongs, verified or unverified, and its side effects.
 5. **Open questions**: each link below confirmed, and what would settle it.
 
-When the user wants the chain explained visually, deliver it through `show-me`.
+When the user wants the chain explained visually, prefer an inline Mermaid `stateDiagram-v2` unless the user requests another format.
