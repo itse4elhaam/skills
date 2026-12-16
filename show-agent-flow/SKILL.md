@@ -53,4 +53,4 @@ Deliver two artifacts together:
 ### Output format
 
 - **Default (everywhere, including T3 Code):** emit a concise Markdown Mermaid `stateDiagram-v2` code block followed by a concise Markdown findings table.
-- **When the user explicitly asks for HTML:** render inline via `show-me` (`html_preview` + `html_render` using Mermaid v11 `look: 'handDrawn'` from [show-me/references/mermaid-handdrawn.md](../show-me/references/mermaid-handdrawn.md) or inline SVG), or publish to Postplan via `postplan-html-default` for a full dossier.
+- **When the user explicitly asks for HTML:** render inline (`html_preview` + `html_render` using Mermaid v11 `look: 'handDrawn'` from [show-me/references/mermaid-handdrawn.md](../show-me/references/mermaid-handdrawn.md) or inline SVG), or publish to Postplan via `postplan-html-default` for a full dossier.

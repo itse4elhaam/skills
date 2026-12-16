@@ -19,7 +19,7 @@ When the user asks for an HTML document, report, review, plan, dossier, comparis
 
 Use an alternative only when one of these applies:
 
-- **Flow and state explanations:** explaining a workflow, state machine, lifecycle, or system flow defaults to an inline Markdown Mermaid `stateDiagram-v2` block in chat (see `show-me`), not an HTML or Postplan page, unless the user asks for an HTML report or dossier.
+- **Flow and state explanations:** explaining a workflow, state machine, lifecycle, or system flow defaults to an inline Markdown Mermaid `stateDiagram-v2` block in chat, not an HTML or Postplan page, unless the user asks for an HTML report or dossier.
 - **Explicit inline request:** the user explicitly asks for an inline T3 Code render, or invokes `$show-me` for an inline HTML preview (`html_preview` + `html_render`).
 - **Inline-only skill:** a workflow that requires an inline T3 board (such as `visual-grilling`).
 - **Explicit local-only request:** the user asks for a local HTML file on disk without publishing.
