@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import httpx
@@ -16,6 +17,10 @@ def allowed(platform, key, title):
     decision = rules.get(platform, {}).get(key)
     if decision is not None:
         return decision == "allow"
+    if platform == "discord":
+        once = Path(policy).parent / "once" / snowflake(key)
+        if once.exists() and time.time() < float(once.read_text()) <= time.time() + 900:
+            return True
     return bool(re.search(r"true[ _-]*devs", title, re.I))
 
 

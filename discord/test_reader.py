@@ -25,3 +25,15 @@ class Scope(unittest.TestCase):
         get.side_effect = [{"type": 0, "name": "truedevs-news"},
                            [{"author":{"username":"a"}, "content":"Hello", "timestamp":"now", "id":"1"}]]
         self.assertEqual(reader.history("456", query="HELLO")["messages"][0]["text"], "Hello")
+
+    def test_expiry(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import time
+        with TemporaryDirectory() as tmp, patch("reader.policy", Path(tmp) / "permissions.json"):
+            folder = Path(tmp) / "once"
+            folder.mkdir()
+            (folder / "7").write_text(str(time.time() + 30))
+            self.assertTrue(reader.allowed("discord", "7", "other"))
+            (folder / "7").write_text("0")
+            self.assertFalse(reader.allowed("discord", "7", "other"))

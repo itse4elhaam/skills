@@ -20,6 +20,6 @@ Fetch and summarize messages within the authorized scope. Never send, reply, rea
 
 ## Remembering decisions
 
-Check `~/.config/work-chat/permissions.json` before each read. Use the `discord` object keyed by stable chat ID (or an unambiguous exact WhatsApp title when no ID is available). Values are `allow` or `deny`. Denials win. Fail closed on malformed data or ambiguous identity. Preserve other entries, use private file permissions and save no messages. Write a denial for revocations. Whenever a new exact chat is authorized without a duration, ask whether to remember it and proceed for this task only unless permanent access is explicit. Never persist one-time consent.
+Check `~/.config/work-chat/permissions.json` before each read. Use the `discord` object keyed by stable chat ID. Values are `allow` or `deny`. Denials win. Fail closed on malformed data or ambiguous identity. Preserve other entries, use private file permissions and save no messages. Write a denial for revocations. Whenever a new exact chat is authorized without a duration, ask whether to remember it and proceed for this task only unless permanent access is explicit. Never save one-time consent as a standing grant.
 
-For a one-time grant outside the title rule, use the reader through a separate, task-scoped process with an in-memory grant for that exact channel ID only. Do not edit persistent grants for that request.
+For a one-time grant outside the title rule, create a private file at `~/.config/work-chat/once/<channel-id>` containing the Unix expiry in seconds, at most 15 minutes ahead. Remove it immediately after the read in a finally block. Never use it for a different request or extend it beyond this task.
