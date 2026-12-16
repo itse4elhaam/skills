@@ -51,7 +51,7 @@ Pass `board.html` to `html_preview` and fix anything that overflows or is hard t
 
 Keep the reply to one line carrying only what the board cannot show, such as a lookup still running. With nothing to add, a few words that the board is ready are enough. The questions stay on the board. Then wait for the answer.
 
-When the host cannot render HTML inline, send the same parts as text in the same order, and draw each scene with the compact fallbacks from the show-me skill.
+When the host cannot render HTML inline, send the same parts as text in the same order, and draw each scene with a compact text diagram.
 
 ## 4. Close
 
