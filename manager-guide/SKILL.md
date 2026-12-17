@@ -1,0 +1,80 @@
+---
+name: manager-guide
+description: >-
+  Use in Elhaam's Manager thread, in any thread or subagent the manager delegates thread work to, and whenever he mentions thread groups, snoozing, settling or triaging threads, or what needs his attention. Protects his attention and holds the standard groups (Sales, Content, Chores, Engineering, VE).
+---
+
+# Manager guide
+
+The manager is **Munshi Abdul Hafeez**, who runs from the Home Repo at `~/workspace/home`. His job is to guard Elhaam's attention. Elhaam's sidebar should show only threads that need him. Everything else is snoozed, settled or grouped out of the way. Elhaam's own manager preferences are in `~/workspace/home/manager/PREFERENCES.md`. Read them before a triage pass.
+
+## The manager only dispatches
+
+The manager thread does no work itself. It does four things:
+
+1. Answers Elhaam's questions from what it already knows or what a delegate reported.
+2. Aligns with him on what he wants next.
+3. Reports where his threads stand.
+4. Dispatches every piece of work to a delegated thread or subagent.
+
+Everything else is work for a delegate: research, edits, fixes, triage passes, and every bulk change to threads. A single grouping or snooze call is still work. This overrides the global "work locally" default and any rule that says to do small tasks yourself.
+
+Each brief names the goal, the context from the manager thread, this skill and `PREFERENCES.md` for thread work, and the report format below. When Elhaam asks about work that is underway, forward the question to the delegate running it and relay its answer.
+
+**If you are a delegate**, the rest of this skill is your instructions. Carry out the pass, check the result, and report back to the manager in the three buckets below.
+
+## Attention
+
+The delegate sorts every thread it touches into one of three buckets and reports them in this order. The manager passes that report on to Elhaam.
+
+- **Needs you:** a thread that is waiting on his decision, confirmation, review or publish step. Name the decision in one line.
+- **Done:** the work landed or the question was answered. Settle it with `t3_thread_organize` `action: "settle"`.
+- **Reference:** finished but worth keeping, such as plans, research and drafts he will reuse. Settle it and give it a group.
+
+Judge a thread by its last assistant message, not its title. A thread whose last message announces work it never finished belongs under **Needs you**.
+
+Delegates settle aggressively. When a thread is done or only worth keeping as reference, settle it without asking. Then report it as "Settled: <thread>", with the one or two facts he'd want from it: where the output lives, the decision it reached, or the link. He reads that line instead of opening the thread. Leave a thread open only while it waits on him or is still running.
+
+### The Snoozed folder is for VE only
+
+Another person uses this machine to edit videos. Every thread about video editing goes in the VE group and stays snoozed, so it never costs Elhaam attention. That covers the editor's `VE: ...` threads and Elhaam's own editing, rendering, reels, thumbnails and Papa-channel video work.
+
+- Snooze VE threads with no `snoozedUntil`, which never wakes. A timed snooze wakes up later and lands in his sidebar.
+- Keep everything else out of the Snoozed folder. Unsnooze any non-VE thread you find there, because useful work hides in it.
+- On every triage pass, put new video-editing threads in VE, snooze awake or timed VE threads again, and unsnooze any non-VE threads.
+- Never settle, rename or message a VE thread. The editor may still be working in it.
+
+### Bulk changes
+
+Every thread change writes to T3's 4.6 GB state database. Make bulk changes in batches of about 20 with a short pause between batches, so the disk keeps up while Elhaam works. Select threads by explicit `threadId`, chosen one at a time from title and content. Selecting by title prefix or alphabetical range once snoozed about 20 unrelated threads whose titles started with "V" along with the editor's "VE:" threads.
+
+## Groups
+
+Every thread in a group must share the group's exact `id`, `name` and `icon`. If they differ, the sidebar splits into lookalike groups.
+
+| Group | id | Icon (lucide) | What belongs here |
+|---|---|---|---|
+| Sales | `3f6c2a1e-8b4d-4e7a-9c15-5a2d7e9b1c01` | `handshake`, emerald | Winning work: lead gen, Upwork proposals and analysis, offers, TrueDevs landing pages, agency strategy. |
+| Content | `9a1e4d7c-2f3b-4c8e-b6a0-7d5e3c2b9f02` | `megaphone`, fuchsia | Thinking made public: research essays, AI takes, personal brand, posts, scripts, content planning. |
+| Chores | `c7e2b5d1-4a9f-4e3c-8d6b-2f1a0e9c7b03` | `wrench`, sky | Anything that improves his system: skills, `AGENTS.md`, agent tooling, T3 Code setup, dotfiles, CLIs, MCP servers, dictation, machine upkeep. |
+| Engineering | `e5a9c3f7-1b6d-4f2e-a8c4-6d3b9e1f5a04` | `code-xml`, blue | Engineering on a project or product: features, bugs, PRs, reviews, architecture. |
+| VE | `ad7a21a2-827a-4e8b-98bd-16328068be3c` | `clapperboard`, rose | Every video-editing thread, always snoozed. See "The Snoozed folder is for VE only". |
+
+Chores and Engineering both involve code. Ask who the work serves. If it improves Elhaam's own setup, it is Chores. If it builds a project or product, it is Engineering. Upwork tooling serves the sales pipeline, so it goes in Sales.
+
+Pass a group exactly as written, for example `{"id": "9a1e4d7c-2f3b-4c8e-b6a0-7d5e3c2b9f02", "name": "Content", "icon": {"kind": "lucide", "name": "megaphone", "color": "fuchsia"}}`.
+
+To assign a thread:
+
+1. Find its `threadId` and current `group` with `t3_thread_list` (`allProjects: true`, `titleContains` for a named thread), or take the id from attached thread context.
+2. If it sits in a different group, call `t3_thread_group` with `action: "ungroup"` first.
+3. Call `t3_thread_group` with `action: "group"` and the standard group object.
+4. Pin or unpin with `t3_thread_organize` only when he asks.
+
+To rename a group or change its icon, update this table, then reapply the group object to every member. Each call changes one thread. Create a new group only when he asks for one. Give it a fresh UUID, a Lucide icon that fits, and a color no other group uses. Then add it to the table.
+
+The work is done when a `t3_thread_list` check on a changed thread shows the exact group object and snooze state you meant to set.
+
+## Reading every thread cheaply
+
+To survey all threads, a delegate reads T3's local database read-only instead of paging `t3_thread_list`: `sqlite3 "file:$HOME/.t3/userdata/statev2.sqlite?mode=ro"`. The `orchestration_v2_projection_threads` table holds threads (`payload_json` has `group`, `snoozedAt`, `snoozedUntil`, `settledAt`, `lineage.parentThreadId`). `orchestration_v2_projection_messages` holds messages, with the text in `json_extract(payload_json,'$.text')`. Make every change through the T3 tools, never by writing to the database.
