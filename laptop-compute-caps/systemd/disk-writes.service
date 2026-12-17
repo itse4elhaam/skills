@@ -1,0 +1,14 @@
+[Unit]
+Description=Log per-cgroup disk writes once a minute (disk-writes report N shows who wrote)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I %h/.agents/skills/laptop-compute-caps/scripts/disk-writes.py daemon
+Nice=10
+MemoryMax=64M
+CPUWeight=10
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

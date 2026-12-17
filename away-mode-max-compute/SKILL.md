@@ -1,11 +1,11 @@
 ---
 name: away-mode-max-compute
-description: Auto-detect when Elhaam is away from the laptop (screen locked, display off, phone prompt, idle keyboard, or Nightwatch awake) and switch heavy jobs from 50% CPU / 70% RAM caps to full max-compute local parallelism or Google Colab GPUs. Use before throttling any heavy compute, build, render, transcription, or batch job.
+description: Auto-detect when Elhaam is away from the laptop (screen locked, display off, phone prompt, idle keyboard, or Nightwatch awake) and switch heavy jobs from 60% CPU / 70% RAM caps to full max-compute local parallelism or Google Colab GPUs. Use before throttling any heavy compute, build, render, transcription, or batch job.
 ---
 
 # Away-mode max compute
 
-When Elhaam is away from the desk, do not let heavy work crawl under interactive 50% CPU / 70% RAM caps. Use the machine's full headroom or Google Colab GPUs so results land fast, without cutting depth or quality.
+When Elhaam is away from the desk, do not let heavy work crawl under interactive 60% CPU / 70% RAM caps. Use the machine's full headroom or Google Colab GPUs so results land fast, without cutting depth or quality.
 
 ## Check presence first
 
@@ -21,13 +21,13 @@ Act on `tier=...` / `recommended=...` (the progressive away-mode curve):
 
 | State | Tier | CPU budget | RAM cap | `recommended` |
 | --- | --- | --- | --- | --- |
-| Active, mic/dictation active (within 90 s), or unlocked idle `< 15 min` (`< 900 s`) | `capped_50` | `50%` (`<= floor(nproc * 0.50)`) | `70%` | `capped` |
+| Active, mic/dictation active (within 90 s), or unlocked idle `< 15 min` (`< 900 s`) | `capped_60` | `60%` (`<= floor(nproc * 0.60)`) | `70%` | `capped` |
 | Unlocked idle `15–20 min` (`900 s <= idle < 1200 s`) | `ramp_70` | `70%` (`floor(nproc * 0.70)`) | `75%` | `ramp_70` |
 | Unlocked idle `20–25 min` (`1200 s <= idle < 1500 s`) | `ramp_85` | `85%` (`floor(nproc * 0.85)`) | `80%` | `ramp_85` |
 | **Screen locked** (immediately) OR unlocked idle `>= 25 min` (`1500 s+`) | `max_100` | `100%` (all CPUs) | `85%` | `max_compute` |
 | Away, but thermal, disk, or battery guardrail is tripped | `throttled_away` | `50%` | `70%` | `throttled_away` |
 
-**Instant snap-back on return:** `capped.sh` polls every **2 seconds**. The moment the screen unlocks with input, `GetIdletime < 5000 ms`, or mic/dictation becomes active, `taskset -acp` immediately snaps every PID/thread in `cgroup.procs` back down to `<= 50%` CPU without killing the job.
+**Instant snap-back on return:** `capped.sh` polls every **2 seconds**. The moment the screen unlocks with input, `GetIdletime < 5000 ms`, or mic/dictation becomes active, `taskset -acp` immediately snaps every PID/thread in `cgroup.procs` back down to `<= 60%` CPU without killing the job.
 
 ## Max-compute rules
 
@@ -52,8 +52,8 @@ These limits apply even in max-compute mode:
 
 - **Screen lock:** GNOME `org.gnome.ScreenSaver.GetActive` and `loginctl` `LockedHint` on the local graphical session.
 - **Display power:** GNOME `Mutter.DisplayConfig` `PowerSaveMode`, connected DRM output `dpms` files, and backlight `actual_brightness` / `bl_power` (an external monitor with `dpms=On` overrides a closed laptop lid).
-- **Local input idle:** `org.gnome.Mutter.IdleMonitor.GetIdletime`. Unlocked idle ramps progressively: `< 15 min` (`< 900 s`) stays at `50%` (`capped_50`), `15–20 min` ramps to `70%` (`ramp_70`), `20–25 min` ramps to `85%` (`ramp_85`), and `>= 25 min` (`1500 s+`) unlocks `100%` (`max_100`).
-- **Local mic and dictation:** `pactl` active capture streams / running non-monitor sources and the `mtime` of `~/.local/share/desktop-dictation/history.json` (never reads transcript text). Active mic capture or dictation within `90 s` while unlocked keeps the machine in `capped_50` (`at_desk`) mode regardless of idle time.
+- **Local input idle:** `org.gnome.Mutter.IdleMonitor.GetIdletime`. Unlocked idle ramps progressively: `< 15 min` (`< 900 s`) stays at `60%` (`capped_60`), `15–20 min` ramps to `70%` (`ramp_70`), `20–25 min` ramps to `85%` (`ramp_85`), and `>= 25 min` (`1500 s+`) unlocks `100%` (`max_100`).
+- **Local mic and dictation:** `pactl` active capture streams / running non-monitor sources and the `mtime` of `~/.local/share/desktop-dictation/history.json` (never reads transcript text). Active mic capture or dictation within `90 s` while unlocked keeps the machine in `capped_60` (`at_desk`) mode regardless of idle time.
 - **Nightwatch awake state:** `${XDG_RUNTIME_DIR}/nightwatch-awake` with a live PID check (reported in telemetry; unlocked idle still follows the progressive curve unless screen is locked).
 
 If every presence probe fails (for example inside a headless container without a session bus), the detector fails safe to `capped`.

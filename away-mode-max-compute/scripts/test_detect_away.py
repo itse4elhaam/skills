@@ -38,11 +38,11 @@ class EvaluateAwayStateTests(unittest.TestCase):
         res = da.evaluate_away_state(**_base_inputs())
         self.assertFalse(res["away"])
         self.assertEqual(res["mode"], "at_desk")
-        self.assertEqual(res["tier"], "capped_50")
-        self.assertEqual(res["cpu_pct_budget"], 50)
+        self.assertEqual(res["tier"], "capped_60")
+        self.assertEqual(res["cpu_pct_budget"], 60)
         self.assertEqual(res["recommended_mode"], "capped")
         self.assertFalse(res["max_compute_allowed"])
-        self.assertEqual(res["recommended_budget"]["cpus"], 10)
+        self.assertEqual(res["recommended_budget"]["cpus"], 12)
         self.assertEqual(res["recommended_budget"]["ram_cap_pct"], 70)
 
     def test_screen_locked_activates_max_compute(self):
@@ -90,8 +90,8 @@ class EvaluateAwayStateTests(unittest.TestCase):
             **_base_inputs(screensaver_locked=False, idle_seconds=1600.0, mic_active=True)
         )
         self.assertFalse(res_mic["away"])
-        self.assertEqual(res_mic["tier"], "capped_50")
-        self.assertEqual(res_mic["cpu_pct_budget"], 50)
+        self.assertEqual(res_mic["tier"], "capped_60")
+        self.assertEqual(res_mic["cpu_pct_budget"], 60)
         self.assertEqual(res_mic["recommended_mode"], "capped")
         self.assertIn("mic_active", res_mic["reasons"])
 
@@ -99,8 +99,8 @@ class EvaluateAwayStateTests(unittest.TestCase):
             **_base_inputs(screensaver_locked=False, idle_seconds=1600.0, local_dictation_recent=True)
         )
         self.assertFalse(res_dict["away"])
-        self.assertEqual(res_dict["tier"], "capped_50")
-        self.assertEqual(res_dict["cpu_pct_budget"], 50)
+        self.assertEqual(res_dict["tier"], "capped_60")
+        self.assertEqual(res_dict["cpu_pct_budget"], 60)
         self.assertEqual(res_dict["recommended_mode"], "capped")
         self.assertIn("local_dictation_recent", res_dict["reasons"])
 
@@ -109,7 +109,7 @@ class EvaluateAwayStateTests(unittest.TestCase):
             **_base_inputs(nightwatch_awake=True, displays_off=True, idle_seconds=180.0)
         )
         self.assertFalse(still_capped["away"])
-        self.assertEqual(still_capped["tier"], "capped_50")
+        self.assertEqual(still_capped["tier"], "capped_60")
         self.assertEqual(still_capped["recommended_mode"], "capped")
 
     def test_all_probes_unavailable_fails_safe_to_capped(self):
