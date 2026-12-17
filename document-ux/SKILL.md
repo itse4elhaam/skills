@@ -1,6 +1,7 @@
 ---
 name: document-ux
 description: Show UI changes and interactions to someone who cannot run the app. Use for matched before/after screenshots, comparing actual UI with a selected design, or short annotated bug and feature videos for issues and PRs.
+disable-model-invocation: true
 ---
 
 # Document UX

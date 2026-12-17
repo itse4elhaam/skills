@@ -40,7 +40,7 @@ OpenCode's runtime may present a permission prompt (its `ask` gate for `gh api` 
 
 ## Required sub-skills
 
-- `/github-graphql-first` for all structured PR reads. Pass the resolved `$HOST`, `$GH_REPO`, and `$PR_NUMBER` to it so its `gh api graphql` calls are host-qualified.
+- `/github-cli` for all structured PR reads. Pass the resolved `$HOST`, `$GH_REPO`, and `$PR_NUMBER` to it so its `gh api graphql` calls are host-qualified.
 - `/elhaam-review` for candidate generation. If this skill was invoked from `elhaam-review`, continue with the candidates it already generated (do not re-invoke). If invoked standalone, invoke `/elhaam-review` first to perform its review and produce candidates before proceeding to adjudication.
 
 ## Workflow
@@ -224,7 +224,7 @@ Completion: `$AUTHORIZATION_ENVELOPE_JSON` is frozen, validated, and contains `h
 
 ### 2. Gather complete PR context
 
-Use `/github-graphql-first` to fetch all paginated context:
+Use `/github-cli` to fetch all paginated context:
 
 | Data | GraphQL area |
 |---|---|
@@ -954,5 +954,5 @@ Completion: the published review's identity, state, target, comments, and head S
 ## References
 
 - [GITHUB-API.md](GITHUB-API.md) — REST endpoint details, required permissions, line/side/rules, error codes reference, suggestion blocks, canonical payload construction and response capture, and source links.
-- `/github-graphql-first` — structured data reads for context gathering (pass host-qualified variables).
+- `/github-cli` — structured data reads for context gathering (pass host-qualified variables).
 - `/elhaam-review` — review lenses that feed candidate generation.

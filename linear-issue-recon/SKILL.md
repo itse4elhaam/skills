@@ -2,6 +2,7 @@
 name: linear-issue-recon
 description: >-
   Reconnaissance on a Linear issue: pull full context (description, comments, linked issues and PRs), explore the codebase, and produce an HTML dossier with a way-ahead recommendation.
+disable-model-invocation: true
 ---
 
 # Linear Issue Recon
@@ -19,7 +20,7 @@ This skill performs read-only investigation and dossier production. It does not 
 - Linear API access via the configured MCP server (`linear`). All Linear data access goes through `linear` MCP tools.
 - GitHub access via `gh` CLI for linked PR data.
 - Codebase access via standard file tools.
-- `/readable-html-dossier` skill for the final deliverable.
+- `/postplan-html-default` for the final HTML deliverable.
 
 ## Workflow
 
@@ -66,7 +67,7 @@ For every PR linked to the original or linked issues, fetch:
 - Status (open/merged/closed/draft)
 - CI check status
 
-Use `gh` CLI with GraphQL for structured PR data — follow `/github-graphql-first` patterns.
+Use `gh` CLI with GraphQL for structured PR data — follow `/github-cli` patterns.
 
 Completion: every linked PR has been fetched with its review material.
 
@@ -82,7 +83,7 @@ Completion: each code area referenced in the issue has been examined and finding
 
 ### 7. Synthesise the dossier
 
-Using all gathered context and codebase findings, delegate to `/readable-html-dossier` to produce a standalone HTML file.
+Using all gathered context and codebase findings, build a visual-first HTML page with `/postplan-html-default`.
 
 The dossier must include:
 - Issue summary and metadata

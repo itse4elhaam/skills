@@ -1,6 +1,7 @@
 ---
 name: visual-grilling
 description: Use with every grilling session. Draws each round of questions as a rendered board that shows the context before it asks, and reads the user's dictated answers.
+disable-model-invocation: true
 ---
 
 # Visual grilling

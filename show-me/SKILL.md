@@ -10,7 +10,7 @@ Honor the user's requested format.
 
 1. **Explaining a flow, workflow, state machine, lifecycle, or routing path:** Emit a concise inline Markdown Mermaid `stateDiagram-v2` block directly in chat. Use `sequenceDiagram` when message order across actors is the point, or `flowchart` for branching data pipelines. Skip HTML and Postplan unless the user asks for an HTML page, report, or inline render.
 2. **Explicit inline HTML or T3 Code visual render** (when the user asks for an inline render, visual mockup, or chart): Design with `impeccable` (Read mode, self-contained for the `728px` T3 Code frame). For any Mermaid diagram inside that HTML, apply Mermaid v11 `look: 'handDrawn'` Excalidraw styling from [references/mermaid-handdrawn.md](references/mermaid-handdrawn.md). Verify with `html_preview`, fix any layout or contrast defects, then call `html_render` with the same source and the reported `contentHeight`. Keep the accompanying reply brief.
-3. **Full HTML documents, reports, reviews, plans, dossiers, comparisons, or visual write-ups:** Publish a Postplan page via `postplan-html-default` (`impeccable` + `html-communication`) instead of rendering inline.
+3. **Full HTML documents, reports, reviews, plans, dossiers, comparisons, or visual write-ups:** Publish a Postplan page via `postplan-html-default` (`impeccable` + the `postplan` CLI) instead of rendering inline.
 
 ## Inline chat views
 

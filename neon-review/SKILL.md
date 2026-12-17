@@ -1,6 +1,7 @@
 ---
 name: neon-review
 description: Require a separate Antigravity Neon review for readability and comprehension before publishing any Postplan or delivering prose written or edited by anyone other than Antigravity Neon.
+disable-model-invocation: true
 ---
 
 # Neon review

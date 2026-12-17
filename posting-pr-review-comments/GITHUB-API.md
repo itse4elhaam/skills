@@ -164,7 +164,7 @@ The `POST .../reviews` endpoint itself is a single write operation (no paginatio
 - **`PullRequest.commits`** — paginate through all commits on the PR. Each node carries `commit.oid`, `commit.messageHeadline`, `committedDate`, and nested `commit.statusCheckRollup` for per-commit status check context. The head commit's status rollup is the current PR check state.
 - **`PullRequest.files`** — may be paginated for large PRs.
 
-See `/github-graphql-first` for pagination patterns with `--paginate --slurp` or explicit cursor loops. Do not assume `first: 100` captures everything.
+See `/github-cli` for pagination patterns with `--paginate --slurp` or explicit cursor loops. Do not assume `first: 100` captures everything.
 
 ## Required permissions
 

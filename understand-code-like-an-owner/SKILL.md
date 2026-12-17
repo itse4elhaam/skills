@@ -19,7 +19,7 @@ This skill produces explanations, not analysis. It reconstructs and narrates an 
 
 - Access to the code under explanation (file tools, codegraph where indexed).
 - `/wait-what` for the writing rules — the single source of truth for language (ASD-STE100 Simplified Technical English + project ubiquitous language from `CONTEXT.md`). Keep no separate language rules in this skill.
-- `/readable-html-dossier` for the optional HTML delivery mode.
+- `/postplan-html-default` for the optional HTML delivery mode.
 
 ## Workflow
 
@@ -67,7 +67,7 @@ Completion: every term plain or glossed at first use, every file:line beside the
 
 Default: a normal conversational response — the narrative in the chat, markdown, with code references inline. The reader should be able to paraphrase it back.
 
-Optional HTML: when the user asks for a dossier/HTML, hand the assembled narrative to `/readable-html-dossier` for the standalone report, and report its path.
+Optional HTML: when the user asks for a dossier/HTML, hand the assembled narrative to `/postplan-html-default` for the standalone report, and report its path.
 
 Completion: the narrative delivered in the default mode the user expects (conversation, or HTML path when requested).
 

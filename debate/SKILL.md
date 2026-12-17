@@ -1,6 +1,7 @@
 ---
 name: debate
 description: Debate a technical decision with the user so they choose among real options with the case against their favourite in front of them. Use when you and the user are discussing or deciding architecture or another choice that is costly to reverse, or when the user asks for a debate, for other opinions, or for the case against their position.
+disable-model-invocation: true
 ---
 
 # Debate

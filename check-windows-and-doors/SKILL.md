@@ -1,6 +1,7 @@
 ---
 name: check-windows-and-doors
 description: Inspect what an application exposes to outside callers, one product feature at a time. Use for a security inspection or audit of APIs, server actions, RPCs, GraphQL, webhooks, uploads, realtime handlers, and directly exposed database or storage access. Maps the app into sections, lets the user choose where to go deep within a stated time, and gives every inspected opening a verdict of closed, open, or can't tell.
+disable-model-invocation: true
 ---
 
 # Check windows and doors
@@ -34,7 +35,7 @@ Read [mapping](references/mapping.md) and follow it. Work alone on this step.
 
 Record the time with `date` when you start. At 15 minutes, stop and show the map as it stands, naming the parts of the house still unmapped. Ask whether to finish the map or choose from what is there. Unmapped parts stay on the map as "unmapped".
 
-Save the map to `.security/map.md` and show it in the chat as a table. Build the interactive HTML version only when the user asks for it, using the `html-feedback` skill.
+Save the map to `.security/map.md` and show it in the chat as a table. Build an interactive HTML version only when the user asks for it.
 
 Done when every opening has exactly one home, the section counts add up to the total, and every section has a rank and a time range.
 

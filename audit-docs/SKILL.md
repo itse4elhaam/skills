@@ -1,6 +1,7 @@
 ---
 name: audit-docs
 description: Audit a codebase's documentation for unique knowledge, reconstruction evidence, precision, plain language, redundancy, and length.
+disable-model-invocation: true
 ---
 
 # Audit docs

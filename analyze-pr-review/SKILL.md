@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 Pull down unresolved review comments from the current raised PR.
 
-Use `/github-graphql-first` to retrieve review threads and comments.
+Use `/github-cli` to retrieve review threads and comments.
 
 For each comment, gather the relevant code, callers, tests, and surrounding context before judging it.
 

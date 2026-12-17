@@ -1,6 +1,7 @@
 ---
 name: copywriting
 description: Copywriting for website and product copy. Use when writing or fixing headlines, taglines, CTAs, bios, testimonials, page sections, or UI microcopy the user asked for.
+disable-model-invocation: true
 ---
 
 # Copywriting

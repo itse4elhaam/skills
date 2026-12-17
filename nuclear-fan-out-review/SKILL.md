@@ -1,6 +1,7 @@
 ---
 name: nuclear-fan-out-review
 description: Fan-out review using parallel @oracle subagents across all codebase frontiers — codebase standards, existing review skills, and severity calibration
+disable-model-invocation: true
 ---
 
 If you are in an existing session with context about the codebase and current features, ignore the following advice otherwise, launch maximum @explore subagents and gain context.
@@ -23,4 +24,4 @@ After alignement with this, proceed to the next step:
 
 ---
 
-In the end write the findings as a single HTML dossier with `/readable-html-dossier`, ensure the document contains enough context for the user to make informed decisions and the document is written in an engaging and precise manner.
+In the end write the findings as a single HTML dossier with `/postplan-html-default`, ensure the document contains enough context for the user to make informed decisions and the document is written in an engaging and precise manner.

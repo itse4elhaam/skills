@@ -1,6 +1,7 @@
 ---
 name: elhaam-review
 description: Reviews code changes the way Elhaam does. Use when reviewing a pull request, branch, local diff, or agent-written change, or when another skill needs review findings to adjudicate or post.
+disable-model-invocation: true
 ---
 
 # Elhaam Review
@@ -15,7 +16,7 @@ An approval is a claim: the next engineer can extend this change, it survives mo
    Done when every changed file has a risk mark.
 2. **Search before judging.** Find the existing helpers, constants, types, server and data patterns, tests, and names near each hunk. Read the repo's agent docs and lint config.
    Done when you know the local convention for every hunk you will comment on.
-3. **Collect review threads.** For a GitHub PR, use `/github-graphql-first` when available; otherwise query GraphQL `reviewThreads` directly, because REST flattens thread context.
+3. **Collect review threads.** For a GitHub PR, use `/github-cli` when available; otherwise query GraphQL `reviewThreads` directly, because REST flattens thread context.
    Done when every thread and reply is collected, including resolved and outdated ones, and each claimed fix is checked against current code as implemented, deferred, or withdrawn.
 4. **Apply every lens to every hunk.** Then try to falsify each candidate: check callers, validation, installed versions, author replies, and product intent. Name the actor, action, and state, the observable failure, and the causal path. Static proof can be enough. Then sweep the [foot guns](references/conditional-checks.md#foot-guns) the diff can reach.
    Done when each surviving finding has a [label](#findings), its confidence, its evidence, and its smallest fix.

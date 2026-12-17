@@ -48,7 +48,7 @@ The child works through these steps in order:
 2. Commit using the brief's style and trailer, push, and open the PR. In T3 Code, link the PR with `link_pull_request` as the very next call.
 3. Check CI once with `gh pr checks`. Report a failing check rather than merging past it.
 4. If `Merge` is authorized, squash-merge. Run `gh pr merge` without `--delete-branch`: from a worktree, gh tries to check out the default branch, which fails while another worktree has it checked out. Delete the remote branch afterwards with `git push origin --delete <branch>`.
-5. Read the outcome from GitHub instead of trusting gh's exit output. Use github-graphql-first to fetch `state`, `headRefOid` and `mergeCommit.oid`.
+5. Read the outcome from GitHub instead of trusting gh's exit output. Use github-cli to fetch `state`, `headRefOid` and `mergeCommit.oid`.
 
 Done when the PR exists and its state matches `Merge`.
 

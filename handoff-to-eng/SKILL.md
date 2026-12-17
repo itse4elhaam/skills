@@ -1,6 +1,7 @@
 ---
 name: handoff-to-engineer
 description: Use when handing over the context/details of the current AI session(s) progress with another engineer
+disable-model-invocation: true
 ---
 
 # Handoff to engineer

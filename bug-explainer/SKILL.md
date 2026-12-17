@@ -21,7 +21,7 @@ This skill explains bugs; it does not fix them. The fix appears only as a verifi
 - Access to the code (file tools, codegraph where indexed).
 - `/understand-code-like-an-owner` — runs as Phase A; the data-flow narrative it produces is the foundation of this report.
 - `/wait-what` — the single source of truth for language (STE + ubiquitous language).
-- `/readable-html-dossier` — for the optional HTML delivery mode.
+- `/postplan-html-default` — for the optional HTML delivery mode.
 
 ## Workflow
 
@@ -81,7 +81,7 @@ Completion: the story passes all four checks, and a product-knowledgeable reader
 
 Default: a normal conversational response — the full report in the chat, markdown. Sections in order: summary, walkthrough, impact, mechanism/trigger/fix, why-not-failed, evidence appendix.
 
-Optional HTML: when the user asks for a dossier/HTML, hand the assembled report to `/readable-html-dossier` and report its path.
+Optional HTML: when the user asks for a dossier/HTML, hand the assembled report to `/postplan-html-default` and report its path.
 
 Completion: the report delivered in the default mode the user expects (conversation, or HTML path when requested).
 

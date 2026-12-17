@@ -1,6 +1,7 @@
 ---
 name: offend-and-defend
 description: Be defensive about the world and offensive about your own assumptions. Use when writing or reviewing critical code (irreversible work, payments, auth, anything that feeds revenue), when the user mentions invariants, assertions, fail-fast, TigerStyle, or defensive or offensive programming, or when another skill needs these rules.
+disable-model-invocation: true
 ---
 
 # Offend and defend

@@ -1,13 +1,22 @@
 ---
-name: github-graphql-first
-description: Use this whenever you use gh
+name: github-cli
+description: Use for every GitHub read or write, including repositories, issues, pull requests, reviews, comments, and checks. Uses `gh`, never the GitHub connector, and `gh api graphql` for structured data.
 ---
 
-# GitHub GraphQL First
+# GitHub through gh
+
+## Account and tool
+
+- Use the GitHub CLI (`gh`) for all GitHub reads and writes. Never call the GitHub connector or any of its tools, including for lookups, verification, or fallback: it uses a different account. Carry this rule into any delegated GitHub work.
+- Prefer ordinary `gh` subcommands for direct operations such as creating an issue. Use the host PR link and watch tools when required after a CLI operation.
+- Before the first GitHub write to a host in a task, check the effective account with `gh api graphql --hostname <host> -f query='{ viewer { login } }' --jq .data.viewer.login`. On github.com, use `itse4elhaam` unless the user explicitly requests a different account. If the account differs or authentication fails, stop the write and report the blocker. If `gh` is unavailable, report that instead of falling back to the connector.
+- Verify the target repository and account to assign or mention. Put multiline issue bodies and comments in temporary files and pass them with `--body-file`. Read back the result through `gh`.
+
+## GraphQL first
 
 Use `gh api graphql` as the default for structured GitHub data. Use REST endpoints or `gh pr view --json` only when the data is flat, the GraphQL API cannot expose it, or a command is only for quick PR detection.
 
-## Core rule
+### Core rule
 
 If you are about to run `gh api repos/...`, `gh pr view --json`, or multiple REST calls to reconstruct relationships, stop and ask: **is this task-shaped data — naturally a graph?** If yes, use GraphQL.
 
@@ -24,7 +33,7 @@ Acceptable non-GraphQL fits:
 
 When you fall back, state the reason in the final notes.
 
-## Host qualification
+### Host qualification
 
 Every `gh api graphql` call must include `--hostname "$HOST"`. The host value is either:
 
@@ -38,7 +47,7 @@ Every `gh api graphql` call must include `--hostname "$HOST"`. The host value is
 
 When a caller provides host and repo variables, always prefer them over local derivation. Append `--hostname "$HOST"` to every `gh api graphql` invocation.
 
-## Workflow
+### Workflow
 
 1. **Discover the shape.** Research the current GitHub GraphQL docs or introspect the schema before assuming fields exist.
    ```bash
@@ -63,7 +72,7 @@ When a caller provides host and repo variables, always prefer them over local de
 5. **For mutations, batch with aliases only after verifying IDs.** Example shape: `a: resolveReviewThread(...)`, `b: resolveReviewThread(...)`.
    Completion: every mutation target came from a fresh GraphQL read.
 
-## PR review field map
+### PR review field map
 
 Research current docs first, then usually inspect:
 
@@ -76,7 +85,7 @@ Research current docs first, then usually inspect:
 | Top-level PR conversation | `PullRequest.comments` |
 | Reviewer identity | `author { login __typename }` |
 
-## Common mistakes
+### Common mistakes
 
 - Using REST because it is shorter, then manually rebuilding thread structure.
 - Running one paginated query with several connections and assuming all nested connections paginated.
