@@ -82,7 +82,7 @@ IOWriteBandwidthMax=/dev/mapper/data-root 40M
 cat /sys/fs/cgroup$(systemctl --user show -p ControlGroup --value <unit>.service)/io.max   # wbps=41943040 on 259:0 252:0 252:1
 ```
 
-Capped today: `t3-archive`, `untangle-archive`, `content-git-sync` and `content-dashboard`. The `t3-archive` unit lives in its repo. The other units use `io-cap.conf` drop-ins from `~/dotfiles/systemd-user/`.
+Capped today: `t3-archive`, `untangle-archive`, `content-git-sync`, `content-dashboard` and the disabled `papa-nov21-youtube-delivery`. The `t3-archive` unit lives in its repo. The other units use `io-cap.conf` drop-ins from `~/dotfiles/systemd-user/` (see its README).
 
 ## Why these mechanisms
 
