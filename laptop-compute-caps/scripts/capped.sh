@@ -22,13 +22,16 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: capped.sh [--cpus N] [--mem SIZE] [--lock NAME] [--min-free-gb N] [--io-write-max SIZE|off] [--io-weight N] -- <cmd...>
+usage: capped.sh [--cpus N] [--mem SIZE] [--lock NAME] [--min-free-gb N] [--io-write-max SIZE|off] [--io-weight N] [--tmp shm|disk] -- <cmd...>
   --cpus N              upper bound of at most N CPUs (default: progressive 50/70/85/100% tier)
   --mem SIZE            at most SIZE, IEC suffix K/M/G/T, e.g. 512M, 12G (default: 70-85% of RAM minus used)
   --lock NAME           queue name (default: heavy, shared by every agent)
   --min-free-gb N       hard free-space floor on / in GiB; refuses to start and stops running job below N (default: 35; 0 disables)
-  --io-write-max SIZE   cgroup v2 IOWriteBandwidthMax for the root block device, e.g. 150M, or 'off' (default: 150M)
-  --io-weight N         cgroup v2 IOWeight 1..10000 (default: 10)
+  --io-write-max SIZE   write cap (bytes/s) on every layer of the root disk stack (NVMe, LUKS, LVM),
+                        e.g. 40M, or 'off' (default: 40M). Written straight into the scope's io.max.
+  --io-weight N         cgroup v2 io.weight 1..10000 (default: 10; only acts if iocost is enabled)
+  --tmp shm|disk        where TMPDIR points: shm = /dev/shm/capped-<lock>-<pid> in RAM, counted
+                        against the job's memory cap and removed on exit (default: shm)
 The command sees CAPPED_CPUS, CAPPED_MEM (bytes) and OMP/MKL/OPENBLAS_NUM_THREADS.
 EOF
   exit "${1:-0}"
@@ -36,16 +39,17 @@ EOF
 log() { echo "capped: $*" >&2; }
 die() { log "$*"; exit 2; }
 
-want_cpus='' want_mem='' lock=heavy min_free_gb=35 io_write_max=150M io_weight=10
+want_cpus='' want_mem='' lock=heavy min_free_gb=35 io_write_max=40M io_weight=10 tmp_mode=shm
 while [ $# -gt 0 ]; do
   case $1 in
-    --cpus|--mem|--lock|--min-free-gb|--io-write-max|--io-weight) [ $# -ge 2 ] || die "$1 needs a value" ;;&
+    --cpus|--mem|--lock|--min-free-gb|--io-write-max|--io-weight|--tmp) [ $# -ge 2 ] || die "$1 needs a value" ;;&
     --cpus)         want_cpus=$2;    shift 2 ;;
     --mem)          want_mem=$2;     shift 2 ;;
     --lock)         lock=$2;         shift 2 ;;
     --min-free-gb)  min_free_gb=$2;  shift 2 ;;
     --io-write-max) io_write_max=$2; shift 2 ;;
     --io-weight)    io_weight=$2;    shift 2 ;;
+    --tmp)          tmp_mode=$2;     shift 2 ;;
     -h|--help) usage 0 ;;
     --) shift; break ;;
     *) die "unknown option '$1'; put the command after --" ;;
@@ -62,6 +66,7 @@ fi
 [[ $lock =~ ^[A-Za-z0-9._-]+$ ]] || die "--lock wants a plain name, got '$lock'"
 [[ $min_free_gb =~ ^[0-9]+$ ]] || die "--min-free-gb wants a non-negative integer, got '$min_free_gb'"
 [[ $io_weight =~ ^[1-9][0-9]*$ ]] && [ "$io_weight" -le 10000 ] || die "--io-weight wants an integer 1..10000, got '$io_weight'"
+[[ $tmp_mode =~ ^(shm|disk)$ ]] || die "--tmp wants shm or disk, got '$tmp_mode'"
 if [ "$io_write_max" != "off" ]; then
   numfmt --from=iec "${io_write_max^^}" >/dev/null 2>&1 || die "--io-write-max wants a size like 150M or 'off', got '$io_write_max'"
 fi
@@ -129,6 +134,35 @@ detect_root_block_dev() {
     return 0
   fi
   return 1
+}
+
+# Every block device under / (disk, partition, LUKS, LVM), as MAJ:MIN. Writes are
+# attributed at the dm layer, so a limit on the raw NVMe alone never applies.
+root_stack_devs() {
+  local src
+  src=$(findmnt -n -o SOURCE / 2>/dev/null) || return 0
+  lsblk -s -nro MAJ:MIN,TYPE "$src" 2>/dev/null | awk '$2 != "part" {print $1}' | sort -u
+}
+
+# Enforce the I/O caps by writing the scope's io.max / io.weight directly.
+# systemd's IOWriteBandwidthMax only reaches the kernel if the user manager
+# had io delegated when it started, and it targets one device, so do it here.
+apply_io_limits() {
+  local cg=$1 base dir rel part bytes d n=0
+  base="/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service"
+  grep -qw io "$base/cgroup.controllers" 2>/dev/null || { log "io cap: io controller not delegated (see SKILL.md); write cap NOT enforced"; return 0; }
+  dir=$base; rel=${cg#"$base"/}
+  IFS=/ read -ra parts <<<"$rel"
+  for part in "${parts[@]}"; do
+    grep -qw io "$dir/cgroup.subtree_control" 2>/dev/null || echo +io > "$dir/cgroup.subtree_control" 2>/dev/null || true
+    dir="$dir/$part"
+  done
+  [ -w "$cg/io.weight" ] && echo "default $io_weight" > "$cg/io.weight" 2>/dev/null
+  if [ "$io_write_max" != "off" ] && [ -w "$cg/io.max" ]; then
+    bytes=$(numfmt --from=iec "${io_write_max^^}"); bytes=${bytes%.*}
+    for d in $(root_stack_devs); do echo "$d wbps=$bytes" > "$cg/io.max" 2>/dev/null && n=$((n + 1)); done
+  fi
+  log "io cap: $( [ "$n" -gt 0 ] && echo "writes <= $io_write_max/s on $n devices ($(root_stack_devs | paste -sd' '))" || echo "io.max not set")"
 }
 
 guardrails_tripped() {
@@ -357,6 +391,7 @@ govern() {
   done
   [ -n "$cg" ] || return 0
   cg=/sys/fs/cgroup$cg
+  apply_io_limits "$cg"
   read -r t0 i0 < <(machine_ticks)
   while kill -0 $$ 2>/dev/null && [ -e "$cg/cgroup.procs" ]; do
     sleep 2 & nap=$!; wait "$nap"
@@ -427,10 +462,16 @@ govern() {
 systemd-run --user --scope --quiet --collect -p MemoryMax=64M true 2>/dev/null \
   || die "cannot create a systemd user scope (no user bus?); refusing to run without a memory cap"
 export CAPPED_CPUS=$cpus CAPPED_MEM=$mem
+scratch=''
+if [ "$tmp_mode" = shm ] && [ -d /dev/shm ]; then
+  scratch=/dev/shm/capped-$lock-$$
+  mkdir -p "$scratch" && export TMPDIR=$scratch TMP=$scratch TEMP=$scratch
+  log "TMPDIR=$scratch (RAM, counts against the memory cap; --tmp disk to opt out)"
+fi
 export OMP_NUM_THREADS=$cpus MKL_NUM_THREADS=$cpus OPENBLAS_NUM_THREADS=$cpus
 govern 9>&- </dev/null >&2 &
 gov=$!
-trap 'kill "$gov" 2>/dev/null || true' EXIT
+trap 'kill "$gov" 2>/dev/null || true; [ -n "$scratch" ] && rm -rf "$scratch"' EXIT
 rc=0
 systemd-run --user --scope --quiet --collect --unit="$unit" \
   -p MemoryMax="$mem" -p MemorySwapMax=0 "${io_props[@]}" -- \
