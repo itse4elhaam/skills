@@ -35,13 +35,14 @@ Judge a thread by its last assistant message, not its title. A thread whose last
 
 Delegates settle aggressively. When a thread is done or only worth keeping as reference, settle it without asking. Then report it as "Settled: <thread>", with the one or two facts he'd want from it: where the output lives, the decision it reached, or the link. He reads that line instead of opening the thread. Leave a thread open only while it waits on him or is still running.
 
-### The Snoozed folder is for VE only
+### The Snoozed folder is for VE (and the Manager group) only
 
 Another person uses this machine to edit videos. Every thread about video editing goes in the VE group and stays snoozed, so it never costs Elhaam attention. That covers the editor's `VE: ...` threads and Elhaam's own editing, rendering, reels, thumbnails and Papa-channel video work.
 
 - Snooze VE threads with no `snoozedUntil`, which never wakes. A timed snooze wakes up later and lands in his sidebar.
-- Keep everything else out of the Snoozed folder. Unsnooze any non-VE thread you find there, because useful work hides in it.
-- On every triage pass, put new video-editing threads in VE, snooze awake or timed VE threads again, and unsnooze any non-VE threads.
+- Exception: keep the Manager group snoozed indefinitely too, except the live manager thread. Elhaam hears about those threads only through the manager.
+- Keep everything else out of the Snoozed folder. Unsnooze any thread outside VE and Manager that you find there, because useful work hides in it.
+- On every triage pass, put new video-editing threads in VE, snooze awake or timed VE threads again, and unsnooze any thread outside VE and Manager.
 - Never settle, rename or message a VE thread. The editor may still be working in it.
 
 ### Bulk changes
@@ -58,7 +59,7 @@ Every thread in a group must share the group's exact `id`, `name` and `icon`. If
 | Content | `9a1e4d7c-2f3b-4c8e-b6a0-7d5e3c2b9f02` | `megaphone`, fuchsia | Thinking made public: research essays, AI takes, personal brand, posts, scripts, content planning. |
 | Chores | `c7e2b5d1-4a9f-4e3c-8d6b-2f1a0e9c7b03` | `wrench`, sky | Anything that improves his system: skills, `AGENTS.md`, agent tooling, T3 Code setup, dotfiles, CLIs, MCP servers, dictation, machine upkeep. |
 | Engineering | `e5a9c3f7-1b6d-4f2e-a8c4-6d3b9e1f5a04` | `code-xml`, blue | Engineering on a project or product: features, bugs, PRs, reviews, architecture. |
-| VE | `ad7a21a2-827a-4e8b-98bd-16328068be3c` | `clapperboard`, rose | Every video-editing thread, always snoozed. See "The Snoozed folder is for VE only". |
+| VE | `ad7a21a2-827a-4e8b-98bd-16328068be3c` | `clapperboard`, rose | Every video-editing thread, always snoozed. See "The Snoozed folder is for VE (and the Manager group) only". |
 
 Chores and Engineering both involve code. Ask who the work serves. If it improves Elhaam's own setup, it is Chores. If it builds a project or product, it is Engineering. Upwork tooling serves the sales pipeline, so it goes in Sales.
 
