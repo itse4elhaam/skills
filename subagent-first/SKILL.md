@@ -23,7 +23,7 @@ Whenever a worker finishes, a dependency clears, a blocker appears, a long wait 
 - During a download, check existing copies and prepare validation. During a render, develop openings or review finished clips. Start checks that need the final output only once it exists.
 - Give independent side requests to a worker. Follow host rules and explicit user instructions for separate threads, worktrees and side-ships.
 - Check worker claims against sources, diffs or test output. Resolve conflicts and test the integrated result. Preserve research depth, testing and review under time pressure. If the deadline still cannot fit the work, flag that early.
-- For substantial runs, note in the working plan when independent work became ready and started, any user prompting or rework, and time to verified completion. Use comparable tasks to improve scheduling and routing. Distinguish total launches from simultaneous work.
+- In the final report of a substantial run, note any independent work that started late, any user prompting or rework, and time to verified completion. Count simultaneous workers, not just total launches.
 
 ## Choose workers by assignment
 
@@ -37,14 +37,14 @@ In T3 Code, check `orchestrator_capabilities` before the first delegation. Consi
 | Writing, editing and reader comprehension | Antigravity `gemini-4-neon` |
 | Independent critique, architecture and engineering trade-offs | Claude `claude-opus-5-5` |
 
-Use live availability. If a selected model is unavailable, report it and use only an authorized substitute. For performance tuning, try Neon on a bounded change and compare before and after on the same workload, including correctness checks. Treat model preferences as starting points and revise them using verified outcomes.
+Use live availability. If a selected model is unavailable, report it and use only an authorized substitute. For code performance tuning, try Neon on a bounded change and compare before and after on the same workload, including correctness checks. Treat model preferences as starting points and revise them using verified outcomes.
 
 ## Use the workstation within its limits
 
-Follow [laptop-compute-caps](../laptop-compute-caps/SKILL.md) across the entire team. Check the current tier before heavy work. Use the full safe headroom when it helps, including progressive away tiers. Respect stricter instructions, existing load, thermal limits, disk reserves and the return-to-desk reduction.
+Follow [laptop-compute-caps](../laptop-compute-caps/SKILL.md) across the entire team. Check the current tier before heavy work. Use the full safe headroom when it helps, including progressive away tiers. Respect stricter instructions, existing load, thermal limits and disk reserves. On return to the desk, CPU drops back to 50% but a running job keeps its starting RAM cap, so size away-mode memory for that.
 
-- Assign one owner to run heavy local work through `~/.agents/skills/laptop-compute-caps/scripts/capped.sh` on the shared default heavy queue. Never create per-agent locks to bypass it.
+- One worker owns each heavy job and runs it through `~/.agents/skills/laptop-compute-caps/scripts/capped.sh`. All heavy jobs share its default `heavy` queue and run one at a time. Never create per-agent locks to bypass it.
 - For parallel batches, size the combined worker pool and threads per worker inside the launcher using `CAPPED_CPUS` and `CAPPED_MEM`. Account for peak memory per worker. Avoid unnecessary fixed limits. Let the governor adjust CPU affinity and reassess capacity between stages.
-- When local resources are tight, continue lightweight coordination and provider-side work that fits the remaining budget. Never start another heavy job outside the queue.
+- When local resources are tight, continue lightweight coordination and provider-side work that fits the remaining budget. Never start another heavy job outside the queue, except a `capped-*.scope` launched under `away-mode-max-compute`'s rules.
 
 Remote machines require explicit permission for each run, including Agent 37. Keep boxes.dev off. Multi-agent workflow scripts require opt-in. Ordinary subagents are the default.
