@@ -568,15 +568,15 @@ def evaluate_away_state(
 
     # Determine presence mode and progressive tier:
     # - Screen locked (immediately) -> max_100 (100% CPU)
-    # - Unlocked + mic/dictation active (within 90s) -> capped_50 (50% CPU)
+    # - Unlocked + mic/dictation active (within 90s) -> capped_60 (60% CPU)
     # - Unlocked idle >= 25m (1500s+) -> max_100 (100% CPU)
     # - Unlocked idle 20m..25m (1200s..1500s) -> ramp_85 (85% CPU)
     # - Unlocked idle 15m..20m (900s..1200s) -> ramp_70 (70% CPU)
-    # - Unlocked idle < 15m (<900s) -> capped_50 (50% CPU)
-    # - Probes unreadable -> fail-safe to capped_50 (50% CPU)
+    # - Unlocked idle < 15m (<900s) -> capped_60 (60% CPU)
+    # - Probes unreadable -> fail-safe to capped_60 (60% CPU)
     away = False
     confidence = "high"
-    base_tier = "capped_50"
+    base_tier = "capped_60"
 
     if screen_locked is True:
         away = True
@@ -584,7 +584,7 @@ def evaluate_away_state(
         away_reasons.append("screen_locked")
     elif screen_locked is not True and (mic_active is True or local_dictation_recent):
         away = False
-        base_tier = "capped_50"
+        base_tier = "capped_60"
         if mic_active is True:
             desk_reasons.append("mic_active")
         if local_dictation_recent:
@@ -603,7 +603,7 @@ def evaluate_away_state(
         away_reasons.append(f"idle={int(idle_seconds)}s>={int(idle_threshold_s)}s")
     elif screen_locked is False or idle_seconds is not None:
         away = False
-        base_tier = "capped_50"
+        base_tier = "capped_60"
         if screen_locked is False:
             desk_reasons.append("screen_unlocked")
         if displays_off is False:
@@ -611,10 +611,10 @@ def evaluate_away_state(
         if idle_seconds is not None:
             desk_reasons.append(f"idle={int(idle_seconds)}s<{int(idle_threshold_s)}s")
     else:
-        # Fail safe to conservative 50% caps if presence probes could not be read.
+        # Fail safe to the conservative at-desk caps if presence probes could not be read.
         away = False
         confidence = "low"
-        base_tier = "capped_50"
+        base_tier = "capped_60"
         desk_reasons.append("presence_probes_unavailable")
 
     if away:
@@ -669,9 +669,9 @@ def evaluate_away_state(
         recommended_ram_pct = 75
         max_compute_allowed = False
     else:
-        tier = "capped_50"
+        tier = "capped_60"
         recommended_mode = "capped"
-        cpu_pct_budget = 50
+        cpu_pct_budget = 60
         recommended_ram_pct = 70
         max_compute_allowed = False
 

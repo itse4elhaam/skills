@@ -75,6 +75,6 @@ Any CPU-heavy local video command (even when staging in `/dev/shm`) must run thr
 ```
 
 `capped.sh` enforces:
-- Active CPU and RAM caps (`50%` CPU / `70%` RAM at desk, progressive curve when away).
+- Active CPU and RAM caps (`60%` CPU / `70%` RAM at desk, progressive curve when away).
 - The hard **35 GiB** free-space floor on `/` (`--min-free-gb 35`). Never lower or bypass this floor.
 - Cgroup v2 NVMe I/O throttling (`IOWeight=10`, `IOWriteBandwidthMax=/dev/nvme0n1 150M`) if anything must touch local disk.

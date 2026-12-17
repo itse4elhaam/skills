@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Run one heavy command on this laptop inside Elhaam's progressive compute caps:
-#   - Active, mic/dictation active (within 90s), or unlocked idle < 15m: 50% CPU / 70% RAM.
+#   - Active, mic/dictation active (within 90s), or unlocked idle < 15m: 60% CPU / 70% RAM.
 #   - Unlocked idle 15-20m: 70% CPU / 75% RAM.
 #   - Unlocked idle 20-25m: 85% CPU / 80% RAM.
 #   - Screen locked (immediately) or unlocked idle >= 25m: 100% CPU / 85% RAM,
 #     thermally governed (steps down if CPU >= 85 C or NVMe composite >= 62 C),
 #     with disk >= 35 GiB hard floor and battery > 20% guardrails.
 #   - Instant snap-back: governor polls every 2 s and immediately re-pins all
-#     PIDs/threads in cgroup.procs back to <= 50% CPU on unlock/input/mic, and
+#     PIDs/threads in cgroup.procs back to <= 60% CPU on unlock/input/mic, and
 #     stops the job + sends a critical desktop notification if / drops below
 #     the free-space floor (default 35 GiB).
 #
@@ -23,7 +23,7 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 usage: capped.sh [--cpus N] [--mem SIZE] [--lock NAME] [--min-free-gb N] [--io-write-max SIZE|off] [--io-weight N] [--tmp shm|disk] -- <cmd...>
-  --cpus N              upper bound of at most N CPUs (default: progressive 50/70/85/100% tier)
+  --cpus N              upper bound of at most N CPUs (default: progressive 60/70/85/100% tier)
   --mem SIZE            at most SIZE, IEC suffix K/M/G/T, e.g. 512M, 12G (default: 70-85% of RAM minus used)
   --lock NAME           queue name (default: heavy, shared by every agent)
   --min-free-gb N       hard free-space floor on / in GiB; refuses to start and stops running job below N (default: 35; 0 disables)
@@ -186,8 +186,11 @@ guardrails_tripped() {
   return 1
 }
 
+# At-desk tier, also the fail-safe if presence probes are unavailable.
+DESK_TIER='capped_60 60 70'
+
 # Print "<tier> <cpu_pct> <ram_pct>" according to Elhaam's progressive curve.
-# Fails safe to "capped_50 50 70" if presence probes are unavailable.
+# Fails safe to "$DESK_TIER" if presence probes are unavailable.
 query_compute_tier() {
   local locked idle_raw idle_ms
   locked=$(gdbus call --session --dest org.gnome.ScreenSaver \
@@ -204,7 +207,7 @@ query_compute_tier() {
   fi
 
   if [[ "$locked" != *"(false,)"* ]]; then
-    printf 'capped_50 50 70\n'
+    printf '%s\n' "$DESK_TIER"
     return 0
   fi
 
@@ -213,18 +216,18 @@ query_compute_tier() {
     --method org.gnome.Mutter.IdleMonitor.GetIdletime 2>/dev/null || true)
   idle_ms=$(awk '{for (i=1; i<=NF; i++) if ($i ~ /^[0-9]+,?$/) {gsub(/[^0-9]/, "", $i); print $i; exit}}' <<<"$idle_raw")
   if [[ ! "$idle_ms" =~ ^[0-9]+$ ]]; then
-    printf 'capped_50 50 70\n'
+    printf '%s\n' "$DESK_TIER"
     return 0
   fi
 
   # Instant snap-back on active input (< 5s) or unlocked idle < 15m (900000ms).
   if [ "$idle_ms" -lt 5000 ] || [ "$idle_ms" -lt 900000 ]; then
-    printf 'capped_50 50 70\n'
+    printf '%s\n' "$DESK_TIER"
     return 0
   fi
 
   if mic_or_dictation_active; then
-    printf 'capped_50 50 70\n'
+    printf '%s\n' "$DESK_TIER"
     return 0
   fi
 
@@ -371,9 +374,9 @@ log "mode: $mode_label (cap ${cpu_cap_pct}% CPU / ${ram_cap_pct}% RAM); machine 
 log "job gets: $cpus CPUs [$cpulist], $(iec "$mem") RAM, no swap, nice 19, $io_summary;$asked budget $cpu_budget CPUs / $(iec "$mem_budget"), queue '$lock', CPU+thermal+disk governor every 2 s"
 
 # 4. Live CPU + thermal governor. Every 2 s it measures whole-machine CPU,
-#    progressive away tier (50% -> 70% -> 85% -> 100%), and CPU/NVMe temps.
+#    progressive away tier (60% -> 70% -> 85% -> 100%), and CPU/NVMe temps.
 #    On return (unlock/input/mic), it immediately snaps all PIDs/threads in
-#    cgroup.procs back to <= 50% CPU. Above target or thermal limit (CPU >= 85 C
+#    cgroup.procs back to <= 60% CPU. Above target or thermal limit (CPU >= 85 C
 #    or NVMe >= 62 C), it shrinks the job; below the low band and cool
 #    (CPU < 80 C and NVMe < 58 C), it grows back up to the active tier's ceiling
 #    (capped by --cpus if given).

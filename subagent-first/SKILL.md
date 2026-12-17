@@ -41,7 +41,7 @@ Use live availability. If a selected model is unavailable, report it and use onl
 
 ## Use the workstation within its limits
 
-Follow [laptop-compute-caps](../laptop-compute-caps/SKILL.md) across the entire team. Check the current tier before heavy work. Use the full safe headroom when it helps, including progressive away tiers. Respect stricter instructions, existing load, thermal limits and disk reserves. On return to the desk, CPU drops back to 50% but a running job keeps its starting RAM cap, so size away-mode memory for that.
+Follow [laptop-compute-caps](../laptop-compute-caps/SKILL.md) across the entire team. Check the current tier before heavy work. Use the full safe headroom when it helps, including progressive away tiers. Respect stricter instructions, existing load, thermal limits and disk reserves. On return to the desk, CPU drops back to 60% but a running job keeps its starting RAM cap, so size away-mode memory for that.
 
 - One worker owns each heavy job and runs it through `~/.agents/skills/laptop-compute-caps/scripts/capped.sh`. All heavy jobs share its default `heavy` queue and run one at a time. Never create per-agent locks to bypass it.
 - For parallel batches, size the combined worker pool and threads per worker inside the launcher using `CAPPED_CPUS` and `CAPPED_MEM`. Account for peak memory per worker. Avoid unnecessary fixed limits. Let the governor adjust CPU affinity and reassess capacity between stages.
