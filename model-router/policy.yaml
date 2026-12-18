@@ -1,0 +1,31 @@
+version: 1
+# Minimum remaining percentage per band. Zero always excludes a provider.
+bands: [40, 20, 5]
+models:
+  sol: [codex, gpt-6.2-sol, reasoningEffort]
+  astra: [codex, gpt-6.3-astra, reasoningEffort]
+  hydrogen: [antigravity, gemini-4-hydrogen, thought_level]
+  helium: [antigravity, gemini-helium, thought_level]
+  neon: [antigravity, gemini-4-neon, thought_level]
+  opus: [claude, claude-opus-5-5, effort]
+fixed:
+  routine: &routine [sol.medium, hydrogen.medium, helium.medium]
+  internet-research: *routine
+  evidence: *routine
+  extraction: *routine
+  testing: *routine
+  bounded-implementation: [sol.medium, hydrogen.high, helium.high]
+  discretionary-implementation: [hydrogen.high, sol.high, neon]
+  debugging: [astra.high, neon, opus.high]
+  research-synthesis: [neon, astra.high, opus.high]
+quota:
+  complex-engineering: [astra.high, opus.high, neon]
+  architecture: &judgment [neon, astra.high, opus.high]
+  deep-analysis: *judgment
+  writing-judgment: *judgment
+  critical-decision: *judgment
+  business-strategy: *judgment
+  visual-design: [opus.high, astra.high, neon]
+council:
+  independent-review: &review [neon, astra.high, opus.high]
+  council: *review
