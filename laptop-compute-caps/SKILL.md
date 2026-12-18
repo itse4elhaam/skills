@@ -1,6 +1,6 @@
 ---
 name: laptop-compute-caps
-description: Laptop compute caps - keep Elhaam's workstation at or under 60% CPU and 70% RAM, and cap disk writes. Use before running anything CPU-, RAM- or disk-heavy on this machine (model runs, transcription, ffmpeg encodes, renders, big builds or test suites, backup timers), when the laptop lags, or when deciding whether to request remote compute.
+description: Laptop compute caps - keep Elhaam's workstation at or under 60% CPU and 85% RAM, and cap disk writes. Use before running anything CPU-, RAM- or disk-heavy on this machine (model runs, transcription, ffmpeg encodes, renders, big builds or test suites, backup timers), when the laptop lags, or when deciding whether to request remote compute.
 ---
 
 # Laptop compute caps
@@ -13,9 +13,9 @@ Before throttling a heavy job, check whether Elhaam is away from the desk:
 python3 ~/.agents/skills/away-mode-max-compute/scripts/detect_away.py --short
 ```
 
-If it prints `tier=max_100` (`recommended=max_compute`), `tier=ramp_85`, or `tier=ramp_70`, follow the progressive curve below (or `away-mode-max-compute` at `max_100`). Stay at `60%` CPU / `70%` RAM whenever he is at the desk (`tier=capped_60`, `recommended=capped`). Stay at `50%` CPU / `70%` RAM when a guardrail blocks ramp-up while he is away (`tier=throttled_away`).
+If it prints `tier=max_100` (`recommended=max_compute`), `tier=ramp_85`, or `tier=ramp_70`, follow the progressive curve below (or `away-mode-max-compute` at `max_100`). Stay at `60%` CPU / `85%` RAM whenever he is at the desk (`tier=capped_60`, `recommended=capped`). Stay at `50%` CPU / `85%` RAM when a guardrail blocks ramp-up while he is away (`tier=throttled_away`). RAM is `85%` (about 53 GiB) in every tier; only CPU ramps.
 
-Light tasks such as ffprobe, stream copies, git and small scripts can run directly. Run heavy local jobs through [the capped launcher](scripts/capped.sh).
+Light tasks such as ffprobe, stream copies, git and small scripts can run directly. Run heavy local jobs through [the capped launcher](scripts/capped.sh). Put package caches, build caches and test databases in [the RAM build cache](#ram-build-cache).
 
 Remote compute is off by default. Only use Agent 37 with Elhaam's explicit permission for the specific run, including jobs on an already-running instance. A setup request or approval for a previous run does not grant permission for the next. Never launch or wake boxes.dev.
 
@@ -41,15 +41,22 @@ thermal-log summary --since 24h          # avg / p95 / max, minutes over 85/88/9
 thermal-log peaks --since 7d --over 88   # hot episodes and the capped jobs running then
 ```
 
+The power profile is system76-power **Balanced** (since 19 Dec 2026), and it stays Balanced across AC replug and reboot. The old `ac-performance.service` forced Performance on AC. It is disabled, with its udev trigger renamed to `/etc/udev/rules.d/99-ac-performance.rules.disabled`. To bring it back, rename the rule to `.rules`, then run `sudo udevadm control --reload-rules && sudo systemctl enable ac-performance.service`. TLP 1.5 also runs. On AC its defaults set the same EPP as Balanced (`balance_performance`), but it rewrites EPP on every power event.
+
 Heat tracks package watts more than CPU count. The firmware caps sustained power (PL1) at 28 W and allows 60 W bursts (PL2), and at about 23% machine busy the package already sat at 28 W. A 19 Dec 2026 spot test on a Remotion render, 2 to 3 min per phase with an uncontrolled workload, gave these results: PL1 28 W averaged 80 C and peaked at 91 C; PL1 20 W averaged 70 C and peaked at 76 C. Throughput was not measured, and neither was a full-machine load.
 
 ## The caps (progressive away-mode curve)
 
-The **whole machine** stays within the active tier's budget while agent work runs: the job plus everything already running (other agents' jobs, his browser and apps). Budget against the machine's current load, never the job alone. One capped heavy job at a time.
+The **whole machine** stays within the active tier's budget while agent work runs: the job plus everything already running (other agents' jobs, his browser and apps, the RAM folders under `/dev/shm`). Budget against the machine's current load, never the job alone. Two queues run side by side, one job each:
 
-- **Active, mic/dictation active (within 90 s), or unlocked idle `< 15 min` (`< 900 s`):** `60%` CPU (`<= floor(nproc * 0.60)`), `70%` RAM (`capped_60`).
-- **Unlocked idle `15–20 min` (`900–1200 s`):** `70%` CPU (`floor(nproc * 0.70)`), `75%` RAM (`ramp_70`).
-- **Unlocked idle `20–25 min` (`1200–1500 s`):** `85%` CPU (`floor(nproc * 0.85)`), `80%` RAM (`ramp_85`).
+- **`heavy`** (the default): builds, encodes, transcription, test suites.
+- **`mem`** (`--lock mem`): memory-heavy, CPU-light jobs such as dev servers, type-checkers and test databases. It defaults to `--cpus 2`, so it fits beside the heavy job inside the CPU cap.
+
+The tiers:
+
+- **Active, mic/dictation active (within 90 s), or unlocked idle `< 15 min` (`< 900 s`):** `60%` CPU (`<= floor(nproc * 0.60)`), `85%` RAM (`capped_60`).
+- **Unlocked idle `15–20 min` (`900–1200 s`):** `70%` CPU (`floor(nproc * 0.70)`), `85%` RAM (`ramp_70`).
+- **Unlocked idle `20–25 min` (`1200–1500 s`):** `85%` CPU (`floor(nproc * 0.85)`), `85%` RAM (`ramp_85`).
 - **Screen locked (immediately) or unlocked idle `>= 25 min` (`1500 s+`):** `100%` CPU (all CPUs), `85%` RAM (`max_100`), still thermally governed (`CPU < 85 C` soft step-down / `88 C` ceiling, `NVMe < 62 C` / `63 C` ceiling), disk `>= 35 GiB` hard floor, battery `> 20%`.
 - **When the floor trips, move output to Google Drive — nothing else.** Don't lower `--min-free-gb`, don't delete files, don't hunt for space. Rerun the job writing scratch to `/dev/shm/<job>` and outputs straight to Drive with `rclone copy`/`rclone copyto ... gdrive:<dest>` (the `~/GoogleDrive` mount is read-only; read inputs from it). Report the Drive path. Freeing disk space is the user's call.
 - **Hard 35 GiB NVMe free-space floor (all tiers):** `/` must stay at or above **35 GiB** free (override with `--min-free-gb N`, default `35`) to prevent NVMe SSD write amplification and desktop I/O stalls. Below 35 GiB, `capped.sh` sends a critical desktop notification (`notify-send -u critical`) and refuses to start — or stops a running capped job mid-run on its 2 s governor check.
@@ -64,9 +71,9 @@ The **whole machine** stays within the active tier's budget while agent work run
 In order, it:
 
 1. Checks free space on `/` against the hard floor (`--min-free-gb`, default `35` GiB). Below the floor, it fires a critical desktop notification and exits before starting the job.
-2. Queues on `~/.cache/capped/<NAME>.lock` (default `heavy`, shared by every agent), so one capped job runs at a time.
-3. Waits while machine RAM use (total minus available) is above the tier's start gate (`60%` at `capped_60`, up to `75%` at `max_100`).
-4. Samples `/proc/stat` for 1.5 s and sets the caps for the active tier (`60%` / `70%` / `85%` / `100%` of `nproc` minus busy CPUs, at least 1; RAM cap minus used). `--cpus` and `--mem` (IEC: `512M`, `12G`) act only as upper bounds.
+2. Queues on `~/.cache/capped/<NAME>.lock` (default `heavy`, shared by every agent), so one job runs per queue.
+3. Waits while machine RAM use (total minus available) is above the `75%` start gate, or while other running capped jobs' unspent `MemoryMax` leaves less than 1 GiB under the cap.
+4. Samples `/proc/stat` for 1.5 s and sets the caps for the active tier (`60%` / `70%` / `85%` / `100%` of `nproc` minus busy CPUs, at least 1). The RAM budget is the `85%` cap minus RAM in use, minus the unspent `MemoryMax` of other running capped jobs. A job outside the `mem` queue leaves min(12 GiB, a third) of that budget for the `mem` queue. `--cpus` and `--mem` (IEC: `512M`, `12G`) act only as upper bounds.
 5. Runs the command in a systemd user scope (`capped-<NAME>-<pid>.scope`) with `MemoryMax` and `MemorySwapMax=0`, pinned with `taskset` to the least-busy CPUs, under `nice -n 19` and `ionice -c3`. It writes the scope's `io.max` directly to cap writes at **40 MB/s** (`--io-write-max`) on every layer under `/` (NVMe, LUKS `cryptroot`, LVM `data-root`), and points `TMPDIR` at `/dev/shm/capped-<NAME>-<pid>` (RAM, counted against the memory cap, removed on exit; `--tmp disk` opts out).
 6. Governs CPUs, thermals, and disk space while the command runs. Every **2 s** it checks `/` free space (sending `notify-send -u critical` and terminating the scope if `/` drops below `--min-free-gb`), whole-machine CPU, the active progressive tier (`60% -> 70% -> 85% -> 100%`), and CPU/NVMe temperatures. The moment Elhaam returns (unlock with input, `GetIdletime < 5000 ms`, or mic/dictation active), it immediately snaps the job back down to `<= 60%` CPU. Above the tier's target or thermal limit (`CPU >= 85 C` or `NVMe >= 62 C`), it shrinks the job; below the low band and cool (`CPU < 80 C` and `NVMe < 58 C`), it grows the job by 1 CPU up to the active tier's ceiling (capped by `--cpus` if given). It re-pins with `taskset -acp` only the processes listed in the job scope's `cgroup.procs`, so it covers the job's children and every thread and never touches another process. Each change is logged with a timestamp. The governor exits with the command.
 
@@ -121,6 +128,7 @@ Proven on this machine, 15 Nov 2026: i7-1370P, 20 logical CPUs (6 P-cores with H
 - `ionice -c3` and `IOWeight` do nothing here: `nvme0n1` uses `kyber` and iocost is off. Only `io.max` throttles. Writes are attributed at the dm layer (`252:0`, `252:1`), so a limit on `/dev/nvme0n1` alone never applies. That is why `capped.sh` writes `io.max` itself on every layer.
 - `io.max` needs the `io` controller delegated to the user manager: `/etc/systemd/system/user@.service.d/delegate.conf` holds `Delegate=pids memory io cpu` (io since 18 Dec 2026, cpu since 19 Dec 2026). `capped.sh` enables `+io` down its own cgroup path and logs `io cap: ...`. If it logs `not delegated`, the write cap is not enforced. A user manager that started before that file existed still ignores `IOWriteBandwidthMax=` until the next login (seen 18 Dec 2026: the property was set, `io.max` stayed empty), which is why `capped.sh` and `io-cap-self.sh` write `io.max` themselves.
 - Video and render scratch belongs in RAM (`zero-ssd-video`). The `/dev/shm` `TMPDIR` default covers Remotion frames, puppeteer profiles and ffmpeg temp files.
+- Each job's `MemoryMax` is fixed at start, so a running job can hold memory it has not touched yet. `capped.sh` counts that unspent reservation against the next job's budget. A scope whose launcher (the PID in `capped-<lock>-<pid>`) has exited counts only at what it uses now, so an orphaned job that keeps growing can push the machine past the cap.
 - The **35 GiB** free-space floor on `/` protects the NVMe SSD from write amplification and sudden latency spikes when free SLC cache shrinks. Both the pre-flight gate and the 2 s governor enforce it and fire `notify-send -u critical` on breach.
 - A cap set once at start doesn't hold: in a test on 15 Nov 2026, other load rose mid-run and the machine reached 57.7%, hence the governor. The memory cap stays fixed at its start value.
 - The governor can only shrink the job. When other load alone is above 60%, the machine stays above 60% even with the job at 1 CPU.
@@ -133,7 +141,21 @@ Sample the whole machine, not the job:
 a=$(head -1 /proc/stat); sleep 1; b=$(head -1 /proc/stat)
 paste -d' ' <(echo "$a") <(echo "$b") | awk '{h=NF/2; for(i=2;i<=9;i++) t+=$(i+h)-$i; d=$(5+h)+$(6+h)-$5-$6; printf "machine CPU %.0f%%\n", 100*(t-d)/t}'
 top -bn2 -d1 | grep '%Cpu' | tail -1    # the second frame is a clean 1 s sample
-free -g                                  # (total - available) / total stays at or under 0.70
+free -g                                  # (total - available) / total stays at or under 0.85
 ```
 
-If the machine stays above 60% with the job governed down to 1 CPU, or RAM goes above 70%, stop the job and rerun it later through `capped.sh`.
+If the machine stays above 60% with the job governed down to 1 CPU, or RAM goes above 85%, stop the job and rerun it later through `capped.sh`.
+
+## RAM build cache
+
+`/dev/shm/build` is a 12 GiB tmpfs (`dev-shm-build.mount`, from `~/dotfiles/apps/ram-build-cache/install`). It holds caches only. **Reboot empties it**, so keep source, outputs and any data you need there on disk.
+
+| Path | What uses it |
+|---|---|
+| `/dev/shm/build/npm`, `yarn`, `pnpm-store` | package caches, set in `~/.npmrc` (npm and bun both read its `cache=`), `~/.yarnrc` and `~/.config/pnpm/config.yaml` |
+| `/dev/shm/build/next/<project>` | a Next.js `.next/cache`, linked per project with `ram-next-cache [--replace] <dir>` (stop its dev server first; `--undo` reverses it) |
+| `/dev/shm/build/testdb` | throwaway test databases, e.g. `initdb -D /dev/shm/build/testdb/<name>` or a Docker volume bind |
+
+- pnpm and bun hardlink from their cache when it shares a filesystem with `node_modules`. From RAM they copy instead, so an install writes `node_modules` in full. After a reboot the first install downloads again.
+- Pages in `/dev/shm` count as used RAM and are charged to the job that wrote them. A capped job filling the cache spends its own `MemoryMax`.
+- RAM budget: 12 GiB build cache plus the 16 GiB media folder (`/dev/shm/media`, `zero-ssd-video`) plus about 25 GiB of desktop use fits the 53 GiB cap.

@@ -41,7 +41,7 @@ When a local quick preview, short trim, small `ffmpeg` mux, review download or s
 
 In the content repo, `vstore` does this for you: `vstore stage content:<path> --project P` (source into RAM, md5-checked), `vstore render` (output and `TMPDIR` in RAM), `vstore pull` (review copy into RAM), `vstore push` (upload, then free), and `vstore clear --project P` (free only what Drive verifiably holds). `scripts/ramstage.py status` shows the budget. For prep or bake scripts run outside `vstore render`, set `CONTENT_MEDIA=$(python3 scripts/ramstage.py path P)` so the whole media root is in RAM. See its `STORAGE.md`.
 
-1. **Check RAM headroom before staging.** Keep total machine RAM at or under `laptop-compute-caps`'s `70%` ceiling (`(total - available) / total <= 0.70`, or the active away-mode tier cap from `detect_away.py --short`), counting the files you are about to stage, and keep `du -sh /dev/shm/media` plus them under 16 GiB:
+1. **Check RAM headroom before staging.** Keep total machine RAM at or under `laptop-compute-caps`'s `85%` ceiling (`(total - available) / total <= 0.85`), counting the files you are about to stage, and keep `du -sh /dev/shm/media` plus them under 16 GiB. The separate 12 GiB build cache `/dev/shm/build` shares that 85%:
 
    ```bash
    df -h /dev/shm && free -g && du -sh /dev/shm/media
@@ -79,6 +79,6 @@ Any CPU-heavy local video command (even when staging in `/dev/shm`) must run thr
 ```
 
 `capped.sh` enforces:
-- Active CPU and RAM caps (`60%` CPU / `70%` RAM at desk, progressive curve when away).
+- Active CPU and RAM caps (`60%` CPU / `85%` RAM at desk, CPU ramps when away).
 - The hard **35 GiB** free-space floor on `/` (`--min-free-gb 35`). Never lower or bypass this floor.
 - Cgroup v2 NVMe I/O throttling (`IOWeight=10`, `IOWriteBandwidthMax=/dev/nvme0n1 150M`) if anything must touch local disk.

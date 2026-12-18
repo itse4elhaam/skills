@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run one heavy command on this laptop inside Elhaam's progressive compute caps:
-#   - Active, mic/dictation active (within 90s), or unlocked idle < 15m: 60% CPU / 70% RAM.
-#   - Unlocked idle 15-20m: 70% CPU / 75% RAM.
-#   - Unlocked idle 20-25m: 85% CPU / 80% RAM.
+#   - Active, mic/dictation active (within 90s), or unlocked idle < 15m: 60% CPU / 85% RAM.
+#   - Unlocked idle 15-20m: 70% CPU / 85% RAM.
+#   - Unlocked idle 20-25m: 85% CPU / 85% RAM.
 #   - Screen locked (immediately) or unlocked idle >= 25m: 100% CPU / 85% RAM,
 #     thermally governed (steps down if CPU >= 85 C or NVMe composite >= 62 C),
 #     with disk >= 35 GiB hard floor and battery > 20% guardrails.
@@ -11,8 +11,10 @@
 #     stops the job + sends a critical desktop notification if / drops below
 #     the free-space floor (default 35 GiB).
 #
+# Two queues run side by side: 'heavy' (default) and 'mem' (--lock mem: memory-heavy,
+# CPU-light work such as dev servers, type-checkers and test DBs; 2 CPUs unless --cpus).
 # Order: check free disk floor, queue on a flock, wait while RAM use is above the
-# start gate, sample the current load, compute the caps, run the command in a
+# start gate or other capped jobs' unspent MemoryMax leaves under 1 GiB, sample the current load, compute the caps, run the command in a
 # systemd user scope (MemoryMax, no swap, cgroup v2 IOWeight + IOWriteBandwidthMax
 # on the root block device with safe fallback), pinned with taskset to the
 # least-busy CPUs, at nice 19 / ionice idle, while a 2 s governor shrinks or
@@ -24,8 +26,11 @@ usage() {
   cat >&2 <<'EOF'
 usage: capped.sh [--cpus N] [--mem SIZE] [--lock NAME] [--min-free-gb N] [--io-write-max SIZE|off] [--io-weight N] [--tmp shm|disk] -- <cmd...>
   --cpus N              upper bound of at most N CPUs (default: progressive 60/70/85/100% tier)
-  --mem SIZE            at most SIZE, IEC suffix K/M/G/T, e.g. 512M, 12G (default: 70-85% of RAM minus used)
-  --lock NAME           queue name (default: heavy, shared by every agent)
+  --mem SIZE            at most SIZE, IEC suffix K/M/G/T, e.g. 512M, 12G (default: 85% of RAM minus
+                        used, minus the unspent MemoryMax of other running capped jobs; queues
+                        other than 'mem' leave min(12 GiB, a third) of that for the 'mem' queue)
+  --lock NAME           queue name (default: heavy, shared by every agent). 'mem' is the second
+                        queue for memory-heavy, CPU-light jobs; it defaults to --cpus 2
   --min-free-gb N       hard free-space floor on / in GiB; refuses to start and stops running job below N (default: 35; 0 disables)
   --io-write-max SIZE   write cap (bytes/s) on every layer of the root disk stack (NVMe, LUKS, LVM),
                         e.g. 40M, or 'off' (default: 40M). Written straight into the scope's io.max.
@@ -75,6 +80,8 @@ if [ -n "$want_mem" ]; then
   want_mem_b=${want_mem_b%.*}
 fi
 [[ $lock =~ ^[A-Za-z0-9._-]+$ ]] || die "--lock wants a plain name, got '$lock'"
+# The 'mem' queue runs beside the heavy job, so it stays CPU-light unless asked.
+[ "$lock" != mem ] || [ -n "$want_cpus" ] || want_cpus=2
 [[ $min_free_gb =~ ^[0-9]+$ ]] || die "--min-free-gb wants a non-negative integer, got '$min_free_gb'"
 [[ $io_weight =~ ^[1-9][0-9]*$ ]] && [ "$io_weight" -le 10000 ] || die "--io-weight wants an integer 1..10000, got '$io_weight'"
 [[ $tmp_mode =~ ^(shm|disk)$ ]] || die "--tmp wants shm or disk, got '$tmp_mode'"
@@ -198,7 +205,7 @@ guardrails_tripped() {
 }
 
 # At-desk tier, also the fail-safe if presence probes are unavailable.
-DESK_TIER='capped_60 60 70'
+DESK_TIER='capped_60 60 85'
 
 # Print "<tier> <cpu_pct> <ram_pct>" according to Elhaam's progressive curve.
 # Fails safe to "$DESK_TIER" if presence probes are unavailable.
@@ -210,7 +217,7 @@ query_compute_tier() {
 
   if [[ "$locked" == *"(true,)"* ]]; then
     if guardrails_tripped; then
-      printf 'throttled_away 50 70\n'
+      printf 'throttled_away 50 85\n'
     else
       printf 'max_100 100 85\n'
     fi
@@ -243,16 +250,16 @@ query_compute_tier() {
   fi
 
   if guardrails_tripped; then
-    printf 'throttled_away 50 70\n'
+    printf 'throttled_away 50 85\n'
     return 0
   fi
 
   if [ "$idle_ms" -ge 1500000 ]; then
     printf 'max_100 100 85\n'
   elif [ "$idle_ms" -ge 1200000 ]; then
-    printf 'ramp_85 85 80\n'
+    printf 'ramp_85 85 85\n'
   else
-    printf 'ramp_70 70 75\n'
+    printf 'ramp_70 70 85\n'
   fi
 }
 
@@ -315,10 +322,32 @@ read -r start_tier cpu_cap_pct ram_cap_pct < <(query_compute_tier)
 ram_wait_pct=$(( ram_cap_pct - 10 ))
 mode_label="$start_tier"
 
-# 2. Wait while the machine's RAM use (total - available) is above the start gate.
+# 2. Wait while the machine's RAM use (total - available) is above the start gate,
+#    or while other capped jobs' unspent MemoryMax leaves less than 1 GiB under the cap.
 mem_used_pct() { awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%d", (t-a)*100/t}' /proc/meminfo; }
-while [ "$(mem_used_pct)" -gt "$ram_wait_pct" ]; do
-  log "RAM $(mem_used_pct)% used, above ${ram_wait_pct}%; waiting"
+# Bytes other running capped jobs may still claim: their MemoryMax minus what they use now.
+# Only scopes whose launcher (the PID in capped-<lock>-<pid>) is alive count; an orphaned
+# scope counts at what it uses now, which is already in MemAvailable.
+capped_reserved() {
+  local base d max cur r=0 pid
+  base="/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service"
+  for d in "$base"/capped-*.scope "$base"/*/capped-*.scope; do
+    [ -r "$d/memory.max" ] && [ -r "$d/memory.current" ] || continue
+    pid=${d##*-}; pid=${pid%.scope}
+    [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || continue
+    read -r max < "$d/memory.max"; read -r cur < "$d/memory.current"
+    if [[ $max =~ ^[0-9]+$ ]] && [ "$max" -gt "$cur" ]; then r=$(( r + max - cur )); fi
+  done
+  echo "$r"
+}
+# Bytes this job may take: cap minus used minus what other capped jobs reserved.
+mem_budget_now() {
+  local total avail
+  read -r total avail < <(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%.0f %.0f\n", t*1024, a*1024}' /proc/meminfo)
+  echo $(( total * ram_cap_pct / 100 - (total - avail) - $(capped_reserved) ))
+}
+while [ "$(mem_used_pct)" -gt "$ram_wait_pct" ] || [ "$(mem_budget_now)" -lt $(( 1 << 30 )) ]; do
+  log "RAM $(mem_used_pct)% used (start gate ${ram_wait_pct}%), $(( $(capped_reserved) >> 30 )) GiB held by other capped jobs; waiting"
   sleep 30
 done
 
@@ -347,9 +376,16 @@ cpulist=$(pick "$cpus")
 
 read -r total avail < <(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%.0f %.0f\n", t*1024, a*1024}' /proc/meminfo)
 used=$(( total - avail ))
-mem_budget=$(( total * ram_cap_pct / 100 - used ))
-[ "$mem_budget" -gt 0 ] || die "RAM is already above ${ram_cap_pct}% used; nothing left to give"
+reserved=$(capped_reserved)
+mem_budget=$(( total * ram_cap_pct / 100 - used - reserved ))
+[ "$mem_budget" -gt 0 ] || die "RAM is already above ${ram_cap_pct}% used (counting other capped jobs' MemoryMax); nothing left to give"
 mem=$mem_budget
+# Every queue but 'mem' leaves min(12 GiB, a third of its budget) unclaimed, so a
+# memory-heavy, CPU-light job on the 'mem' queue can still start beside it.
+if [ "$lock" != mem ] && [ -z "$want_mem" ]; then
+  keep=$(( 12 << 30 )); [ "$keep" -le $(( mem_budget / 3 )) ] || keep=$(( mem_budget / 3 ))
+  mem=$(( mem_budget - keep ))
+fi
 if [ -n "$want_mem" ] && [ "$want_mem_b" -lt "$mem" ]; then mem=$want_mem_b; fi
 
 # Probe cgroup v2 I/O throttling properties (with safe fallback if unsupported).
@@ -381,7 +417,7 @@ iec() { numfmt --to=iec --format=%.1f "$1"; }
 asked=''
 [ -n "$want_cpus" ] && asked+=" asked $want_cpus CPUs,"
 [ -n "$want_mem" ] && asked+=" asked $want_mem RAM,"
-log "mode: $mode_label (cap ${cpu_cap_pct}% CPU / ${ram_cap_pct}% RAM); machine now: CPU $(awk -v b="$busy" 'BEGIN{printf "%.0f", b*100}')% ($busy_cpus of $ncpu CPUs busy), RAM $(( used * 100 / total ))% of $(iec "$total") used, disk / ${start_free_gb:-?} GiB free (floor ${min_free_gb} GiB)"
+log "mode: $mode_label (cap ${cpu_cap_pct}% CPU / ${ram_cap_pct}% RAM); machine now: CPU $(awk -v b="$busy" 'BEGIN{printf "%.0f", b*100}')% ($busy_cpus of $ncpu CPUs busy), RAM $(( used * 100 / total ))% of $(iec "$total") used ($(iec "$reserved") more held by other capped jobs), disk / ${start_free_gb:-?} GiB free (floor ${min_free_gb} GiB)"
 log "job gets: $cpus CPUs [$cpulist], $(iec "$mem") RAM, no swap, nice 19, $io_summary;$asked budget $cpu_budget CPUs / $(iec "$mem_budget"), queue '$lock', CPU+thermal+disk governor every 2 s"
 
 # 4. Live CPU + thermal governor. Every 2 s it measures whole-machine CPU,
