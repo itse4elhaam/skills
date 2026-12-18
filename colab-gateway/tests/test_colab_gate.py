@@ -439,6 +439,51 @@ class GateTest(unittest.TestCase):
         self.assertEqual(b["status"], "queued")
         self.assertEqual(len(self.w()["assignments"]), 1)
 
+    def test_local_ok_catches_implicit_ffmpeg_encodes_and_new_remotion_paths(self) -> None:
+        self.gate("policy", "local-render=off")
+        heavy = ["ffmpeg -y -i a.mov out.mp4", "ffmpeg -ss 3 -i a.mp4 -vf scale=1080:1920 -crf 18 b.mp4",
+                 "/usr/bin/ffmpeg -i a.mp4 -c:v h264_nvenc b.mp4", "cd x && ffmpeg -i a.mov -an b.mov",
+                 "node /w/node_modules/@remotion/cli/remotion-cli.js render b C o.mp4"]
+        light = ["ffmpeg -version", "ffmpeg -i a.mp4 -vn -ac 1 a.wav", "ffmpeg -i a.mp4 -c copy b.mp4",
+                 "ffmpeg -i a.mp4 -af loudnorm=print_format=json -f null -", "ffmpeg -ss 4 -i a.mp4 -frames:v 1 t.jpg",
+                 "ffmpeg -i a.mp4 -f rawvideo -pix_fmt rgb24 -", "ffmpeg -i a.mp4 -i b.wav -map 0:v -map 1:a -c:v copy -c:a aac o.mp4",
+                 "node /w/node_modules/@remotion/cli/remotion-cli.js bundle i.ts --out-dir b"]
+        for c in heavy:
+            self.assertEqual(self.gate("local-ok", "--command", c, "--quiet").returncode, 3, c)
+        for c in light:
+            self.assertEqual(self.gate("local-ok", "--command", c, "--quiet").returncode, 0, c)
+        self.assertTrue((self.tmp / "state" / "local-render-off").exists())
+        self.gate("policy", "local-render=on")
+        self.assertFalse((self.tmp / "state" / "local-render-off").exists())
+
+    def test_render_shims_refuse_agent_encodes_only_while_policy_is_off(self) -> None:
+        shim = HERE.parent / "scripts" / "shims" / "render-shim"
+        real, shims = self.tmp / "real", self.tmp / "shims"
+        real.mkdir(); shims.mkdir()
+        for n in ("ffmpeg", "node"):
+            (real / n).write_text("#!/bin/sh\necho REAL " + n + " \"$@\"\n")
+            (real / n).chmod(0o755)
+            (shims / n).symlink_to(shim)
+        gate_sh = self.tmp / "colab-gate"
+        gate_sh.write_text(f"#!/bin/sh\nexec {sys.executable} {GATE} \"$@\"\n")
+        gate_sh.chmod(0o755)
+        base = {k: v for k, v in self.env.items() if k not in ("CLAUDECODE", "T3CODE_THREAD_ID", "CODEX_THREAD_ID",
+                                                               "CODEX_SANDBOX", "OPENCODE", "COLAB_GATE_ENFORCE")}
+        base.update(PATH=f"{shims}:{real}:/usr/bin:/bin", COLAB_GATE_BIN=str(gate_sh))
+        agent = dict(base, CLAUDECODE="1")
+        run = lambda env, *a: subprocess.run(list(a), env=env, text=True, capture_output=True, timeout=30)
+        enc = ("ffmpeg", "-i", "a.mov", "-crf", "18", "out.mp4")
+        self.assertEqual(run(agent, *enc).stdout.split()[:2], ["REAL", "ffmpeg"])  # policy on: untouched
+        self.gate("policy", "local-render=off")
+        r = run(agent, *enc)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertNotIn("REAL", r.stdout)
+        self.assertIn("REAL", run(agent, "ffmpeg", "-i", "a.mov", "-vn", "a.wav").stdout)
+        self.assertIn("REAL", run(base, *enc).stdout)  # Elhaam's own shell: untouched
+        self.assertEqual(run(agent, "node", "/w/node_modules/@remotion/cli/remotion-cli.js", "render", "b", "C", "o.mp4").returncode, 3)
+        self.assertIn("REAL node", run(agent, "node", "server.js").stdout)
+        self.assertIn("local_render_refused", self.gate("log", "-n", "50").stdout)
+
     def test_cu_floor_flag_file_for_the_manager(self) -> None:
         self.set_world(balance=499.0)
         self.gate("tick", "--force", "--quiet")

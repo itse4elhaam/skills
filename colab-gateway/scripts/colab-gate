@@ -17,6 +17,7 @@ import json
 import os
 import random
 import re
+import shlex
 import signal
 import statistics
 import subprocess
@@ -47,6 +48,9 @@ EVENTS_PATH = STATE_DIR / "events.jsonl"
 FLOOR_FLAG = STATE_DIR / "cu-floor-reached.json"
 # One JSON line per event the manager must hear about (GPU swaps, CU floor). The manager reads it.
 NOTICES_PATH = STATE_DIR / "manager-notices.jsonl"
+# Exists while local rendering is off. The ffmpeg/node shims and the content build guard test it
+# first (cheap), then ask `colab-gate local-ok --command` to classify.
+LOCAL_RENDER_OFF_FLAG = STATE_DIR / "local-render-off"
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -90,6 +94,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "\\bLOCAL_RENDER=1\\b",
         "render[\\w-]*\\.(py|mjs|sh)\\b[^|;&]*\\s--local\\b",
         "\\bremotion(\\.cmd)?\\s+render\\b",
+        "remotion[\\w./@-]*\\.(m?js|cjs)\\s+(render|benchmark)\\b",
         "\\bffmpeg\\b[^|;&]*-(c(odec)?:v|vcodec)\\s+(libx26[45]|h264_qsv|hevc_qsv|h264_vaapi|hevc_vaapi|prores\\w*|qtrle|libvpx\\S*|libaom\\S*|libsvtav1)",
         "\\bblender\\b[^|;&]*\\s-b\\b",
     ],
@@ -1086,6 +1091,7 @@ def cmd_adopt(a: argparse.Namespace) -> int:
 
 def cmd_tick(a: argparse.Namespace) -> int:
     """Broker housekeeping: reconcile, reclaim idle leases, keep warm runtimes alive, honour the CU floor, allocate."""
+    sync_policy_flag()
     refresh_usage(force=a.force)
     refresh_observed(force=True)
     to_stop: list[tuple[str, str]] = []
@@ -1300,11 +1306,62 @@ def cmd_log(a: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+LIGHT_OUTPUT_EXT = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".opus", ".ogg", ".png", ".jpg", ".jpeg", ".webp",
+                    ".bmp", ".json", ".txt", ".srt", ".vtt", ".ass", ".csv")
+
+
+def ffmpeg_heavy(args: list[str]) -> bool:
+    """Does this ffmpeg invocation encode video? Probes, audio work, stream copies and stills are light."""
+    if "-i" not in args:
+        return False  # -version, -encoders, -h ...
+    j = " ".join(args)
+    if re.search(r"(^|\s)-vn(\s|$)", j) or re.search(r"(^|\s)-f\s+null(\s|$)", j):
+        return False
+    if re.search(r"(^|\s)-(c|codec)(:v)?\s+copy(\s|$)", j) or re.search(r"(^|\s)-vcodec\s+copy(\s|$)", j):
+        if not re.search(r"(^|\s)-(c|codec):v\s+(?!copy)\S+", j):
+            return False
+    m = re.search(r"(^|\s)-(frames:v|vframes)\s+(\d+)", j)
+    if m and int(m.group(3)) <= 30:
+        return False
+    out = args[-1].lower()
+    if out.endswith(LIGHT_OUTPUT_EXT):
+        return False
+    if out in ("-", "pipe:", "pipe:1"):  # decoding frames into a pipe (rawvideo) is analysis, not a render
+        return bool(re.search(r"(^|\s)-(c|codec):v\s+(?!copy|rawvideo)\S+", j))
+    return True
+
+
 def local_render_match(command: str) -> str | None:
     for pat in CFG["local_render_patterns"]:
         if re.search(pat, command):
             return pat
+    # Structured ffmpeg check: an implicit encode (no -c:v) is still a local render.
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    seg: list[str] = []
+    for tok in tokens + [";"]:
+        if tok in (";", "&&", "||", "|", "&"):
+            for k, t in enumerate(seg):
+                if os.path.basename(t) == "ffmpeg" and ffmpeg_heavy(seg[k + 1:]):
+                    return "ffmpeg video encode"
+            seg = []
+        else:
+            seg.append(tok)
     return None
+
+
+def sync_policy_flag() -> None:
+    """Keep the cheap flag file in step with the config switch."""
+    try:
+        if CFG["local_render"]:
+            LOCAL_RENDER_OFF_FLAG.unlink(missing_ok=True)
+        elif not LOCAL_RENDER_OFF_FLAG.exists():
+            LOCAL_RENDER_OFF_FLAG.parent.mkdir(parents=True, exist_ok=True)
+            LOCAL_RENDER_OFF_FLAG.write_text("local rendering is off; `colab-gate policy local-render=on` lifts it\n")
+    except OSError:
+        pass
 
 
 def cmd_local_ok(a: argparse.Namespace) -> int:
@@ -1385,6 +1442,7 @@ def cmd_policy(a: argparse.Namespace) -> int:
         tmp.write_text(json.dumps(cfg, indent=1) + "\n")
         os.replace(tmp, CONFIG_PATH)
         CFG.update(changes)
+        sync_policy_flag()
         log("policy_changed", "warn", before=before, after=changes, by=os.environ.get("T3CODE_THREAD_ID") or os.environ.get("USER"))
     print(f"local-render={'on' if CFG['local_render'] else 'off'}")
     return EXIT_OK
