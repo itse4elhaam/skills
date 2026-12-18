@@ -326,11 +326,15 @@ mode_label="$start_tier"
 #    or while other capped jobs' unspent MemoryMax leaves less than 1 GiB under the cap.
 mem_used_pct() { awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%d", (t-a)*100/t}' /proc/meminfo; }
 # Bytes other running capped jobs may still claim: their MemoryMax minus what they use now.
+# Only scopes whose launcher (the PID in capped-<lock>-<pid>) is alive count; an orphaned
+# scope counts at what it uses now, which is already in MemAvailable.
 capped_reserved() {
-  local base d max cur r=0
+  local base d max cur r=0 pid
   base="/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service"
   for d in "$base"/capped-*.scope "$base"/*/capped-*.scope; do
     [ -r "$d/memory.max" ] && [ -r "$d/memory.current" ] || continue
+    pid=${d##*-}; pid=${pid%.scope}
+    [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || continue
     read -r max < "$d/memory.max"; read -r cur < "$d/memory.current"
     if [[ $max =~ ^[0-9]+$ ]] && [ "$max" -gt "$cur" ]; then r=$(( r + max - cur )); fi
   done
