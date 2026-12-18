@@ -1,0 +1,1029 @@
+<!DOCTYPE html>
+<!--
+  Longread template. Replace every double-brace placeholder and delete the example blocks you don't use.
+  Component guide and gotchas: ../REFERENCE.md. Verify with: scripts/longread check <file>
+-->
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex" />
+  <title>{{TITLE}}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #FAF9F5;
+      --surface: #FFFFFF;
+      --subtle: #F2EFE8;
+      --subtle-2: #EAE5DA;
+      --ink: #17171B;
+      --ink-2: #3F424A;
+      --ink-3: #6C707A;
+      --border: #E4DFD4;
+      --border-strong: #C9C1B2;
+      --accent: #C2410C;
+      --accent-bg: #FFF3ED;
+      --info: #3730A3;
+      --info-bg: #EEF2FF;
+      --good: #15803D;
+      --good-bg: #EBF9F0;
+      --shadow-sm: 0 1px 3px rgba(23, 23, 27, 0.04);
+      --shadow-md: 0 12px 32px rgba(23, 23, 27, 0.10);
+      --radius: 14px;
+      --serif: "Newsreader", Georgia, "Times New Roman", serif;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      color-scheme: light;
+    }
+    [data-theme="dark"] {
+      --bg: #121215;
+      --surface: #1A1A1F;
+      --subtle: #222229;
+      --subtle-2: #2A2A33;
+      --ink: #F3F2EE;
+      --ink-2: #C4C4CE;
+      --ink-3: #8D8E99;
+      --border: #2C2C35;
+      --border-strong: #434352;
+      --accent: #FB923C;
+      --accent-bg: rgba(251, 146, 60, 0.14);
+      --info: #818CF8;
+      --info-bg: rgba(129, 140, 248, 0.14);
+      --good: #4ADE80;
+      --good-bg: rgba(74, 222, 128, 0.12);
+      --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
+      --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.45);
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 16.5px;
+      line-height: 1.74;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      overflow-wrap: anywhere;
+    }
+    ::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--ink); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+    a {
+      color: var(--accent);
+      text-decoration: underline;
+      text-decoration-color: color-mix(in srgb, var(--accent) 38%, transparent);
+      text-underline-offset: 3px;
+      text-decoration-thickness: 1px;
+      transition: color 0.15s ease, text-decoration-color 0.15s ease;
+    }
+    a:hover { text-decoration-color: var(--accent); }
+
+    /* Topbar */
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      background: color-mix(in srgb, var(--bg) 92%, transparent);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1180px; margin: 0 auto;
+      padding: 12px max(20px, 3vw);
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 14px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; text-decoration: none; color: var(--ink); }
+    .brand:hover { text-decoration: none; }
+    .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; }
+    .brand-title { font-weight: 600; font-size: 14.5px; letter-spacing: -0.015em; color: var(--ink); }
+    .brand-meta { font-family: var(--mono); font-size: 11px; color: var(--ink-3); letter-spacing: 0.02em; }
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      font-family: var(--sans); font-size: 13px; font-weight: 500;
+      padding: 6.5px 12px; border-radius: 9px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+      cursor: pointer; display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
+      transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+    .btn:hover { border-color: var(--border-strong); background: var(--subtle); text-decoration: none; }
+    .btn-primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+    .btn-primary:hover { opacity: 0.9; background: var(--ink); color: var(--bg); }
+    .read-progress { position: absolute; left: 0; bottom: -1px; width: 100%; height: 2.5px; pointer-events: none; }
+    .read-progress-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.08s linear; }
+
+    /* Shell */
+    .shell {
+      max-width: 1180px; margin: 0 auto;
+      padding: 44px max(20px, 3vw) 104px;
+      display: grid; grid-template-columns: 236px minmax(0, 1fr);
+      gap: clamp(32px, 4.5vw, 68px); align-items: start;
+    }
+    .shell.sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
+    .shell.sidebar-hidden .sidebar { display: none; }
+    .shell.sidebar-hidden .content-col { margin: 0 auto; width: 100%; }
+    .content-col { min-width: 0; max-width: 740px; }
+
+    /* Sidebar */
+    .sidebar {
+      position: sticky; top: 76px; max-height: calc(100vh - 96px); overflow-y: auto;
+      display: flex; flex-direction: column; gap: 14px; padding-right: 4px;
+      scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
+    }
+    .toc-group { display: flex; flex-direction: column; gap: 1px; }
+    .toc-label {
+      font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.08em; color: var(--ink-3); padding: 6px 10px 4px;
+    }
+    .toc-link {
+      font-size: 13px; line-height: 1.35; color: var(--ink-2);
+      padding: 5.5px 10px; border-radius: 8px;
+      display: flex; align-items: baseline; gap: 8px; text-decoration: none;
+      transition: background 0.14s ease, color 0.14s ease;
+    }
+    .toc-link:hover { background: var(--subtle); color: var(--ink); text-decoration: none; }
+    .toc-link.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+    .toc-num { font-family: var(--mono); font-size: 11px; color: var(--ink-3); flex: 0 0 22px; font-variant-numeric: tabular-nums; }
+    .toc-link.active .toc-num { color: var(--accent); }
+    .progress-box {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 13px 14px; box-shadow: var(--shadow-sm);
+    }
+    .progress-title {
+      font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.07em; color: var(--ink-3); margin-bottom: 8px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .prog-bar { height: 6px; border-radius: 99px; background: var(--subtle-2); overflow: hidden; margin-bottom: 8px; }
+    .prog-fill { height: 100%; width: 0%; background: var(--accent); border-radius: 99px; transition: width 0.12s ease-out; }
+    .prog-meta { font-family: var(--mono); font-size: 11px; color: var(--ink-3); }
+
+    /* Mobile nav */
+    .mobile-nav {
+      display: none; background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); margin-bottom: 28px; overflow: hidden; box-shadow: var(--shadow-sm);
+    }
+    .mobile-nav summary {
+      padding: 12px 16px; font-family: var(--mono); font-size: 11.5px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink); cursor: pointer;
+      list-style: none; display: flex; align-items: center; justify-content: space-between;
+    }
+    .mobile-nav summary::-webkit-details-marker { display: none; }
+    .mobile-nav summary::after { content: "+"; font-size: 16px; font-weight: 400; color: var(--ink-3); }
+    .mobile-nav[open] summary::after { content: "−"; }
+    .mobile-nav-list { padding: 8px 12px 14px; display: grid; gap: 6px; border-top: 1px solid var(--border); }
+
+    /* Hero */
+    header.hero { padding-bottom: 30px; margin-bottom: 36px; border-bottom: 1px solid var(--border); }
+    h1 {
+      font-family: var(--serif); font-size: clamp(36px, 4.8vw, 54px); font-weight: 500;
+      line-height: 1.08; letter-spacing: -0.028em; text-wrap: balance; margin: 0 0 20px; color: var(--ink);
+    }
+    header.hero .lead { font-size: 19px; line-height: 1.62; color: var(--ink-2); max-width: 62ch; margin: 0 0 22px; }
+    .meta-strip {
+      font-family: var(--mono); font-size: 12px; line-height: 1.6; color: var(--ink-3);
+      padding-top: 16px; border-top: 1px solid var(--subtle-2);
+    }
+
+    /* Parts: a hairline plus an italic intro that opens with the part name in bold */
+    .part { margin: 62px 0 12px; padding: 26px 0 8px; border-top: 2px solid var(--border-strong); }
+    .part p {
+      font-family: var(--serif); font-style: italic; font-size: 21px; line-height: 1.48;
+      color: var(--ink); margin: 0; max-width: 58ch;
+    }
+    .part p strong { font-style: normal; font-weight: 600; }
+    .part + section.chapter { border-top: none; margin-top: 18px; padding-top: 18px; }
+
+    /* Chapters */
+    section.chapter { padding-top: 48px; margin-top: 48px; border-top: 1px solid var(--border); scroll-margin-top: 78px; }
+    section.chapter.first { padding-top: 0; margin-top: 0; border-top: none; }
+    h2 {
+      font-family: var(--serif); font-size: clamp(27px, 3.2vw, 35px); font-weight: 500;
+      line-height: 1.16; letter-spacing: -0.022em; text-wrap: balance; margin: 0 0 22px; color: var(--ink);
+    }
+    h3 {
+      font-family: var(--serif); font-size: 22px; font-weight: 500; line-height: 1.25;
+      letter-spacing: -0.015em; margin: 34px 0 12px; color: var(--ink);
+    }
+    p { margin: 0 0 18px; color: var(--ink-2); max-width: 66ch; }
+    p strong, p b, li strong { color: var(--ink); font-weight: 600; }
+    ul.plain { margin: 0 0 18px; padding-left: 20px; color: var(--ink-2); max-width: 66ch; }
+    ul.plain li { margin-bottom: 8px; }
+    ul.plain li::marker { color: var(--ink-3); }
+
+    blockquote {
+      margin: 22px 0 24px; padding: 0 0 0 22px; position: relative;
+      font-family: var(--serif); font-style: italic; font-size: 20px; line-height: 1.5; color: var(--ink);
+      max-width: 60ch;
+    }
+    blockquote::before {
+      content: "“"; position: absolute; left: -2px; top: -6px;
+      font-size: 40px; line-height: 1; color: var(--accent); font-style: normal;
+    }
+    blockquote cite {
+      display: block; margin-top: 8px; font-family: var(--mono); font-style: normal;
+      font-size: 12.5px; color: var(--ink-3); letter-spacing: 0.02em;
+    }
+
+    /* Plates */
+    figure.diagram {
+      margin: 26px 0 28px; background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 22px 24px 16px; box-shadow: var(--shadow-sm);
+    }
+    .plate { font-family: var(--sans); font-size: 15px; line-height: 1.5; color: var(--ink); }
+    .plate-head {
+      display: block; font-family: var(--mono); font-size: 11.5px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); margin-bottom: 16px;
+    }
+    figure.diagram figcaption {
+      margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--subtle);
+      font-size: 13.5px; line-height: 1.55; color: var(--ink-3);
+    }
+
+    /* Bars */
+    .bar { margin: 14px 0; }
+    .bar > div:first-child {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+      font-size: 14.5px; color: var(--ink-2);
+    }
+    .bar b {
+      font-family: var(--mono); font-size: 13.5px; font-weight: 600; color: var(--ink);
+      font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+    .track { background: var(--subtle-2); height: 10px; border-radius: 99px; margin-top: 7px; display: flex; overflow: hidden; }
+    .track i { display: block; background: var(--info); border-radius: 99px; }
+    .track i.acc { background: var(--accent); }
+
+    /* Rows */
+    .row {
+      display: grid; grid-template-columns: minmax(155px, 32%) 1fr; gap: 16px;
+      padding: 13px 0; align-items: baseline;
+    }
+    .row:first-child { padding-top: 2px; }
+    .row:last-child { padding-bottom: 2px; }
+    .row + .row { border-top: 1px solid var(--border); }
+    .row > b { font-family: var(--serif); font-size: 17px; font-weight: 600; color: var(--accent); line-height: 1.3; }
+    .row > b.date { font-family: var(--mono); font-size: 13px; font-weight: 600; color: var(--ink); letter-spacing: 0.01em; }
+    .row > span { color: var(--ink-2); font-size: 15px; line-height: 1.55; }
+    .row > span strong { color: var(--ink); }
+
+    /* Charts: a wide SVG (.cw) and a phone SVG (.cn) drawn separately */
+    .chart-wrap { margin: 0 -6px; }
+    .chart-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
+    .chart-wrap svg.cn { display: none; }
+    .chart-wrap text { font-family: var(--mono); font-size: 12px; fill: var(--ink-3); }
+    .chart-wrap .cn text { font-size: 12.5px; }
+    .c-grid { stroke: var(--border); stroke-width: 1; }
+    .c-axis { stroke: var(--border-strong); stroke-width: 1; }
+    .c-line { fill: none; stroke: var(--accent); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+    .c-pt { fill: var(--surface); stroke: var(--accent); stroke-width: 2; }
+    .chart-wrap text.c-lab { fill: var(--ink); font-weight: 600; }
+    .chart-wrap text.c-lab-acc { fill: var(--accent); font-weight: 700; }
+    .c-mark { stroke: var(--accent); stroke-width: 1.4; stroke-dasharray: 3 4; }
+
+    /* Explorer: tap a marker or a list button, read the story in the readout */
+    .ex-dot { cursor: pointer; outline: none; }
+    .ex-dot circle { fill: var(--info-bg); stroke: var(--info); stroke-width: 1.5; transition: fill 0.18s ease; }
+    .ex-dot line { stroke: var(--info); stroke-width: 1; stroke-dasharray: 2 4; opacity: 0.28; transition: opacity 0.18s ease; pointer-events: none; }
+    .chart-wrap .ex-dot text { fill: var(--info); font-weight: 700; font-size: 12.5px; }
+    .ex-dot rect.hit { fill: transparent; stroke: none; }
+    .ex-dot:hover circle, .ex-dot:focus-visible circle { fill: color-mix(in srgb, var(--info) 30%, var(--surface)); }
+    .ex-dot.on circle { fill: var(--info); }
+    .chart-wrap .ex-dot.on text { fill: var(--ink); }
+    .ex-dot.on line { opacity: 0.9; }
+    .ex-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; margin-top: 14px; }
+    .ex-btn {
+      font: inherit; font-size: 13.5px; line-height: 1.4; text-align: left; color: var(--ink-2);
+      background: none; border: 1px solid transparent; border-radius: 9px; padding: 7px 9px;
+      display: grid; grid-template-columns: 22px 1fr auto; gap: 8px; align-items: baseline; cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .ex-btn:hover { background: var(--subtle); }
+    .ex-btn[aria-pressed="true"] { background: var(--info-bg); border-color: color-mix(in srgb, var(--info) 35%, transparent); color: var(--ink); }
+    .ex-btn .n { font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--info); }
+    .ex-btn .v { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+    .readout {
+      margin-top: 12px; padding: 11px 14px; border-radius: 10px; background: var(--subtle);
+      font-size: 14px; line-height: 1.55; color: var(--ink-2); min-height: 48px;
+    }
+    .readout strong { color: var(--ink); }
+
+    /* Steps: numbered rows separated by hairlines */
+    .steps { list-style: none; margin: 0; padding: 0; }
+    .steps li {
+      display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 10px;
+      padding: 13px 0; border-top: 1px solid var(--border);
+      font-size: 15px; line-height: 1.55; color: var(--ink-2);
+    }
+    .steps li:first-child { border-top: none; padding-top: 4px; }
+    .steps li b { grid-column: 2; font-family: var(--serif); font-size: 18px; font-weight: 600; color: var(--ink); line-height: 1.3; margin-bottom: 2px; }
+    .steps li i {
+      grid-row: 1 / span 2; font-style: normal; font-family: var(--mono); font-size: 13px; font-weight: 700;
+      color: var(--accent); padding-top: 3px; font-variant-numeric: tabular-nums;
+    }
+
+    /* Formula: a short rule set in large serif, one line each */
+    .formula { list-style: none; margin: 4px 0 0; padding: 0; counter-reset: f; }
+    .formula li {
+      counter-increment: f; display: grid; grid-template-columns: 34px 1fr; gap: 10px; align-items: baseline;
+      font-family: var(--serif); font-size: clamp(21px, 2.6vw, 26px); line-height: 1.3; color: var(--ink);
+      padding: 10px 0;
+    }
+    .formula li + li { border-top: 1px solid var(--subtle-2); }
+    .formula li::before { content: counter(f); font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--accent); }
+    .formula li span { display: block; font-family: var(--sans); font-size: 13.5px; color: var(--ink-3); margin-top: 3px; line-height: 1.45; }
+
+    /* Teardown: a timestamped walk through a video or text */
+    .script .row { grid-template-columns: minmax(120px, 26%) 1fr; }
+    .script .row > span { font-family: var(--serif); font-size: 17px; color: var(--ink); line-height: 1.5; }
+    .script .row > span small { display: block; font-family: var(--mono); font-size: 11px; color: var(--ink-3); margin-top: 4px; }
+
+    /* Before / after */
+    .ba { display: grid; grid-template-columns: minmax(110px, 22%) 1fr 1fr; }
+    .ba > div { padding: 12px 12px 12px 0; border-top: 1px solid var(--border); font-size: 14.5px; line-height: 1.5; color: var(--ink-2); }
+    .ba > .h { border-top: none; padding-top: 0; font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-3); }
+    .ba > .t { font-family: var(--serif); font-size: 16.5px; font-weight: 600; color: var(--ink); }
+    .ba > .after { color: var(--ink); }
+    .ba .lbl { display: none; }
+
+    /* Note */
+    .note {
+      margin: 20px 0 22px; padding: 14px 17px; background: var(--accent-bg);
+      border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent); border-radius: 12px;
+      font-size: 15px; line-height: 1.6; color: var(--ink-2);
+    }
+    .note strong { color: var(--ink); }
+
+    /* Deep dives */
+    details.deep-dive {
+      margin: 22px 0; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; overflow: hidden; transition: border-color 0.15s ease;
+    }
+    details.deep-dive:hover { border-color: var(--border-strong); }
+    details.deep-dive summary {
+      padding: 14px 18px; font-size: 14.5px; font-weight: 600; color: var(--ink); cursor: pointer;
+      list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    details.deep-dive summary::-webkit-details-marker { display: none; }
+    details.deep-dive summary:hover { background: var(--subtle); color: var(--accent); }
+    details.deep-dive summary::after { content: "+"; font-family: var(--mono); font-size: 16px; font-weight: 500; color: var(--ink-3); flex: 0 0 auto; }
+    details.deep-dive[open] summary { border-bottom: 1px solid var(--border); background: var(--subtle); color: var(--accent); }
+    details.deep-dive[open] summary::after { content: "−"; color: var(--accent); }
+    .deep-body { padding: 18px 20px 6px; }
+    .deep-body p, .deep-body li { font-size: 15.5px; line-height: 1.7; }
+
+    /* Watch cards */
+    aside.watch-card {
+      margin: 22px 0 18px; padding: 15px 18px; background: var(--subtle);
+      border: 1px solid var(--border); border-radius: 12px; font-size: 14.5px; line-height: 1.55; color: var(--ink-2);
+    }
+    .watch-head { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; color: var(--accent); }
+    .watch-head b { font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); }
+    aside.watch-card a { display: block; font-weight: 600; font-size: 15px; margin: 2px 0 5px; color: var(--ink); text-decoration-color: var(--border-strong); }
+    aside.watch-card a:hover { color: var(--accent); text-decoration-color: var(--accent); }
+
+    /* Your call: thesis votes, picks, notes, copyable answers */
+    .thesis { margin: 8px 0 10px; }
+    .thesis-item { padding: 14px 0; border-top: 1px solid var(--border); }
+    .thesis-item:first-child { border-top: none; padding-top: 4px; }
+    .thesis-item p { margin: 0 0 10px; color: var(--ink); font-size: 15.5px; line-height: 1.55; }
+    .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 9px; overflow: hidden; }
+    .seg button {
+      font: inherit; font-size: 13px; font-weight: 500; padding: 6px 13px; border: 0; background: var(--surface);
+      color: var(--ink-2); cursor: pointer; transition: background 0.15s ease, color 0.15s ease;
+    }
+    .seg button + button { border-left: 1px solid var(--border-strong); }
+    .seg button:hover { background: var(--subtle); color: var(--ink); }
+    .seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+    .tier-note { font-size: 14px; color: var(--ink-3); margin: -4px 0 12px; }
+    .picks { display: grid; gap: 8px; margin: 0 0 8px; }
+    .pick {
+      display: grid; grid-template-columns: 20px 1fr; gap: 12px; align-items: start;
+      padding: 13px 15px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
+      cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .pick:hover { border-color: var(--border-strong); }
+    .pick:has(input:checked) { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--accent-bg); }
+    .pick input { width: 17px; height: 17px; margin: 3px 0 0; accent-color: var(--accent); cursor: pointer; }
+    .pick b { display: block; font-size: 15.5px; font-weight: 600; color: var(--ink); line-height: 1.4; }
+    .pick span { display: block; font-size: 14px; color: var(--ink-2); line-height: 1.55; margin-top: 3px; }
+    .picks.compact .pick { border: 0; border-radius: 9px; padding: 9px 10px; background: transparent; }
+    .picks.compact .pick:hover { background: var(--subtle); }
+    .picks.compact .pick:has(input:checked) { background: var(--accent-bg); }
+    .answer {
+      margin-top: 26px; background: var(--surface); border: 1px solid var(--border-strong);
+      border-radius: var(--radius); padding: 18px 20px; box-shadow: var(--shadow-md);
+    }
+    .answer label { display: block; font-size: 14px; font-weight: 600; color: var(--ink); margin: 0 0 6px; }
+    .answer textarea {
+      width: 100%; font-family: var(--sans); font-size: 14.5px; line-height: 1.55; color: var(--ink);
+      background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; resize: vertical;
+    }
+    .answer textarea:focus { outline: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); border-color: var(--accent); }
+    .answer pre {
+      margin: 14px 0 12px; padding: 12px 14px; background: var(--subtle); border-radius: 10px;
+      font-family: var(--mono); font-size: 12.5px; line-height: 1.6; color: var(--ink-2); white-space: pre-wrap;
+    }
+    .answer-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .answer-actions small { color: var(--ink-3); font-size: 13px; }
+
+    /* Terms: dotted words that define themselves on hover (mouse) or tap (touch) */
+    .term {
+      display: inline; color: inherit; background: none; border: 0; padding: 0 1px; margin: 0;
+      font: inherit; letter-spacing: inherit; line-height: inherit; border-radius: 3px;
+      text-decoration: underline dotted var(--border-strong) 1.5px; text-underline-offset: 3.5px;
+      cursor: help; text-align: left; transition: background 0.12s ease, text-decoration-color 0.12s ease;
+    }
+    .term:hover, .term:focus { background: var(--accent-bg); text-decoration-color: var(--accent); color: var(--ink); }
+    #tip {
+      position: fixed; z-index: 60; width: min(360px, 90vw); padding: 14px 16px;
+      background: var(--surface); color: var(--ink-2); border: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-md); border-radius: 12px; font-size: 14px; line-height: 1.55;
+      max-height: 48vh; overflow-y: auto;
+    }
+    #tip b { display: block; font-family: var(--serif); font-size: 17px; font-weight: 600; color: var(--accent); margin-bottom: 5px; }
+    .search-input {
+      width: 100%; padding: 11px 15px; font-family: var(--sans); font-size: 14.5px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--ink); margin-bottom: 10px; box-shadow: var(--shadow-sm);
+    }
+    .search-input::placeholder { color: var(--ink-3); }
+    .search-input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); border-color: var(--accent); }
+    .dict-count { font-family: var(--mono); font-size: 11.5px; color: var(--ink-3); margin-bottom: 14px; }
+    .gloss-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; }
+    .gloss-item { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow-sm); }
+    .gloss-item.hidden { display: none; }
+    .gloss-item dt { font-family: var(--serif); font-size: 17px; font-weight: 600; color: var(--ink); margin: 0 0 5px; }
+    .gloss-item dd { margin: 0; font-size: 13.8px; line-height: 1.55; color: var(--ink-2); }
+
+    /* Sources */
+    .src-group { margin-bottom: 22px; }
+    .src-group h3 { font-size: 18px; margin: 0 0 8px; }
+    .src-group ul { margin: 0; padding-left: 20px; color: var(--ink-2); font-size: 14.5px; }
+    .src-group li { margin-bottom: 6px; }
+    .fine { font-size: 14px; color: var(--ink-3); }
+
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: var(--ink); color: var(--bg);
+      font-family: var(--mono); font-size: 12px; padding: 10px 14px; border-radius: 10px;
+      box-shadow: var(--shadow-md); opacity: 0; transform: translateY(8px); pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s; z-index: 70;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 960px) {
+      .shell { grid-template-columns: minmax(0, 1fr); padding-top: 24px; }
+      .sidebar, #sidebarBtn { display: none; }
+      .mobile-nav { display: block; }
+    }
+    @media (max-width: 720px) {
+      .brand-meta { display: none; }
+      .gloss-grid, .ex-list { grid-template-columns: 1fr; }
+      .chart-wrap svg.cw { display: none; }
+      .chart-wrap svg.cn { display: block; max-width: 420px; margin: 0 auto; }
+      figure.diagram { padding: 18px 16px 14px; }
+      .row, .script .row { grid-template-columns: 1fr; gap: 4px; }
+      header.hero .lead { font-size: 17.5px; }
+      .part p { font-size: 19px; }
+      .ba { grid-template-columns: 1fr; }
+      .ba > .h { display: none; }
+      .ba > div { border-top: none; padding: 2px 0; }
+      .ba > .t { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 4px; }
+      .ba .lbl { display: inline; font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); margin-right: 6px; }
+      .ba > .after { padding-bottom: 12px; }
+    }
+    @media (max-width: 420px) {
+      .topbar-inner { padding: 10px 14px; }
+      .btn { padding: 6px 9px; font-size: 12px; }
+      .brand-title { font-size: 13.5px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      * { transition: none !important; }
+    }
+    @media print {
+      .topbar, .sidebar, .mobile-nav, .toast, #tip, .answer-actions, .search-input, .dict-count { display: none !important; }
+      body { background: #fff; color: #000; font-size: 13.5px; }
+      .shell { display: block; max-width: 100%; padding: 0; }
+      .content-col { max-width: 100%; }
+      figure.diagram, details.deep-dive, aside.watch-card, .gloss-item, .pick { break-inside: avoid; box-shadow: none; }
+    }
+  </style>
+</head>
+<body id="top">
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top" data-jump>
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-title">{{SHORT TITLE}}</span>
+        <span class="brand-meta">{{KIND, e.g. RESEARCH}} · {{N}} MIN READ</span>
+      </a>
+      <div class="top-actions">
+        <button type="button" class="btn" id="sidebarBtn" aria-expanded="false">Show sidebar</button>
+        <button type="button" class="btn" id="themeBtn">Dark mode</button>
+        <button type="button" class="btn" id="shareBtn">Copy link</button>
+        <!-- The one thing the reader should do. Points at the "your call" chapter when there is one. -->
+        <a class="btn btn-primary" href="#call" data-jump>{{PRIMARY ACTION, e.g. Your picks}}</a>
+      </div>
+    </div>
+    <div class="read-progress" aria-hidden="true"><div class="read-progress-fill" id="readProgressFill"></div></div>
+  </header>
+
+  <div class="shell sidebar-hidden" id="shell">
+    <aside class="sidebar" aria-label="Article navigation">
+      <div class="progress-box">
+        <div class="progress-title"><span>Reading progress</span><span id="sideProgPct">0%</span></div>
+        <div class="prog-bar"><div class="prog-fill" id="sideProgFill"></div></div>
+        <div class="prog-meta">{{COUNTS, e.g. 9 chapters · 4 deep dives}}</div>
+      </div>
+      <!-- One .toc-group per part. Keep this list and the mobile list below identical. -->
+      <nav aria-label="Chapters" class="toc">
+        <div class="toc-group">
+          <div class="toc-label">{{PART ONE NAME}}</div>
+          <a class="toc-link" href="#short" data-jump><span class="toc-num">01</span><span>{{CHAPTER 1 TITLE}}</span></a>
+          <a class="toc-link" href="#how" data-jump><span class="toc-num">02</span><span>{{CHAPTER 2 TITLE}}</span></a>
+        </div>
+        <div class="toc-group">
+          <div class="toc-label">{{FINAL PART NAME, e.g. For TrueDevs}}</div>
+          <a class="toc-link" href="#call" data-jump><span class="toc-num">03</span><span>{{e.g. Your call}}</span></a>
+          <a class="toc-link" href="#words" data-jump><span class="toc-num">A–Z</span><span>Words &amp; sources</span></a>
+        </div>
+      </nav>
+    </aside>
+
+    <div class="content-col">
+      <details class="mobile-nav" id="mobileNav">
+        <summary>Chapters</summary>
+        <div class="mobile-nav-list">
+          <a class="toc-link" href="#short" data-jump><span class="toc-num">01</span><span>{{CHAPTER 1 TITLE}}</span></a>
+          <a class="toc-link" href="#how" data-jump><span class="toc-num">02</span><span>{{CHAPTER 2 TITLE}}</span></a>
+          <a class="toc-link" href="#call" data-jump><span class="toc-num">03</span><span>{{e.g. Your call}}</span></a>
+          <a class="toc-link" href="#words" data-jump><span class="toc-num">A–Z</span><span>Words &amp; sources</span></a>
+        </div>
+      </details>
+
+      <header class="hero">
+        <h1>{{HEADLINE: the outcome in plain words}}</h1>
+        <p class="lead">{{LEAD: two or three sentences that tell the story and say what the reader gets}}</p>
+
+        <!-- HERO VISUAL: the one chart that proves the thesis. It sits in the hero so it shows on the first screen.
+             Two SVGs: .cw for wide screens and .cn drawn for phones (REFERENCE.md → Charts).
+             Delete the explorer parts (.ex-dot, #exList, #exReadout, #exData) when the chart has no markers to tap. -->
+        <figure class="diagram" id="hero-visual">
+          <div class="plate">
+            <span class="plate-head">{{WHAT THE CHART SHOWS, with dates}}</span>
+            <div class="chart-wrap" id="heroChart">
+              <svg class="cw" viewBox="0 0 640 320" role="img" aria-labelledby="heroTitle heroDesc">
+                <title id="heroTitle">{{ONE-LINE CHART TITLE}}</title>
+                <desc id="heroDesc">{{EVERY DATA POINT IN WORDS, for screen readers}}</desc>
+                <line class="c-grid" x1="56" y1="60" x2="616" y2="60" />
+                <line class="c-grid" x1="56" y1="140" x2="616" y2="140" />
+                <line class="c-axis" x1="56" y1="220" x2="616" y2="220" />
+                <text x="58" y="54">{{Y HIGH}}</text>
+                <text x="58" y="134">{{Y MID}}</text>
+                <text x="56" y="240">{{X1}}</text>
+                <text x="243" y="240">{{X2}}</text>
+                <text x="429" y="240">{{X3}}</text>
+                <path class="c-line" d="M90 212 L260 178 L430 128 L590 62" />
+                <circle class="c-pt" cx="90" cy="212" r="4"><title>{{POINT 1}}</title></circle>
+                <circle class="c-pt" cx="260" cy="178" r="4"><title>{{POINT 2}}</title></circle>
+                <circle class="c-pt" cx="430" cy="128" r="4"><title>{{POINT 3}}</title></circle>
+                <circle class="c-pt" cx="590" cy="62" r="4.5"><title>{{POINT 4}}</title></circle>
+                <text class="c-lab" x="252" y="166" text-anchor="end">{{LABEL 2}}</text>
+                <text class="c-lab" x="582" y="58" text-anchor="end">{{LABEL 4}}</text>
+                <g class="ex-dot" data-i="0" tabindex="0" role="button" aria-label="{{MARKER 1 NAME}}">
+                  <line x1="170" y1="24" x2="170" y2="252" /><circle cx="170" cy="268" r="13" /><text x="170" y="296" text-anchor="middle" dominant-baseline="central">1</text><rect class="hit" x="152" y="252" width="36" height="54" />
+                </g>
+                <g class="ex-dot" data-i="1" tabindex="0" role="button" aria-label="{{MARKER 2 NAME}}">
+                  <line x1="480" y1="24" x2="480" y2="256" /><circle cx="480" cy="268" r="9" /><text x="480" y="296" text-anchor="middle" dominant-baseline="central">2</text><rect class="hit" x="462" y="252" width="36" height="54" />
+                </g>
+                <text x="56" y="316">{{WHAT CIRCLE AREA MEANS, e.g. Circle area = views}}</text>
+              </svg>
+              <svg class="cn" viewBox="0 0 340 340" role="img" aria-labelledby="heroTitleN heroDescN">
+                <title id="heroTitleN">{{ONE-LINE CHART TITLE}}</title>
+                <desc id="heroDescN">{{EVERY DATA POINT IN WORDS, for screen readers}}</desc>
+                <line class="c-grid" x1="34" y1="56" x2="334" y2="56" />
+                <line class="c-grid" x1="34" y1="146" x2="334" y2="146" />
+                <line class="c-axis" x1="34" y1="236" x2="334" y2="236" />
+                <text x="36" y="50">{{Y HIGH}}</text>
+                <text x="36" y="140">{{Y MID}}</text>
+                <text x="34" y="255">{{X1}}</text>
+                <text x="132" y="255">{{X2}}</text>
+                <text x="230" y="255">{{X3}}</text>
+                <path class="c-line" d="M50 228 L140 192 L230 138 L318 60" />
+                <circle class="c-pt" cx="50" cy="228" r="4"><title>{{POINT 1}}</title></circle>
+                <circle class="c-pt" cx="140" cy="192" r="4"><title>{{POINT 2}}</title></circle>
+                <circle class="c-pt" cx="230" cy="138" r="4"><title>{{POINT 3}}</title></circle>
+                <circle class="c-pt" cx="318" cy="60" r="4.5"><title>{{POINT 4}}</title></circle>
+                <text class="c-lab" x="146" y="212">{{LABEL 2}}</text>
+                <text class="c-lab" x="310" y="50" text-anchor="end">{{LABEL 4}}</text>
+                <g class="ex-dot" data-i="0" tabindex="0" role="button" aria-label="{{MARKER 1 NAME}}">
+                  <line x1="96" y1="30" x2="96" y2="267" /><circle cx="96" cy="280" r="10" /><text x="96" y="307" text-anchor="middle" dominant-baseline="central">1</text><rect class="hit" x="80" y="266" width="32" height="51" />
+                </g>
+                <g class="ex-dot" data-i="1" tabindex="0" role="button" aria-label="{{MARKER 2 NAME}}">
+                  <line x1="264" y1="30" x2="264" y2="270" /><circle cx="264" cy="280" r="7" /><text x="264" y="307" text-anchor="middle" dominant-baseline="central">2</text><rect class="hit" x="248" y="266" width="32" height="51" />
+                </g>
+                <text x="34" y="334">{{WHAT CIRCLE AREA MEANS}}</text>
+              </svg>
+            </div>
+            <div class="ex-list" id="exList">
+              <button type="button" class="ex-btn" data-i="0" aria-pressed="false"><span class="n">1</span><span>{{DATE}} · {{MARKER 1 NAME}}</span><span class="v">{{VALUE}}</span></button>
+              <button type="button" class="ex-btn" data-i="1" aria-pressed="false"><span class="n">2</span><span>{{DATE}} · {{MARKER 2 NAME}}</span><span class="v">{{VALUE}}</span></button>
+            </div>
+            <div class="readout" id="exReadout" aria-live="polite">Tap a numbered circle or an item above to see what happened.</div>
+            <!-- One entry per marker, in data-i order. "href" is optional and must be public https. -->
+            <script type="application/json" id="exData">[
+              { "when": "{{DATE}}", "title": "{{MARKER 1 NAME}}", "body": "{{WHAT HAPPENED AND WHAT FOLLOWED}}", "href": "https://example.com/{{SOURCE}}" },
+              { "when": "{{DATE}}", "title": "{{MARKER 2 NAME}}", "body": "{{WHAT HAPPENED AND WHAT FOLLOWED}}", "href": "" }
+            ]</script>
+          </div>
+          <figcaption>{{WHERE THE NUMBERS COME FROM, what is missing, and the as-of date}}</figcaption>
+        </figure>
+
+        <div class="meta-strip">{{DATE}} · {{N}} min read · Built from {{SOURCES IN ONE LINE}} · Hover or tap any dotted term for a plain-English definition</div>
+      </header>
+
+      <main>
+
+<!-- CHAPTER: one claim per chapter. The H2 says the claim; the first chapter takes class "first". -->
+<section class="chapter first" id="short">
+  <h2>{{CHAPTER 1 TITLE}}</h2>
+
+  <p>{{PARAGRAPH. Wrap every term a smart outsider would not know:}} <button type="button" class="term" data-key="{{term}}">{{term}}</button>.</p>
+
+  <!-- ROWS: label + explanation pairs. Use b.date for a timeline. -->
+  <figure class="diagram">
+    <div class="plate">
+      <div class="row"><b>{{LABEL}}</b><span>{{EXPLANATION with a <strong>key fact</strong>}}</span></div>
+      <div class="row"><b class="date">{{DATE}}</b><span>{{WHAT HAPPENED}}</span></div>
+    </div>
+  </figure>
+
+  <!-- QUOTE: copied word for word from the source, with where and when. -->
+  <blockquote>{{EXACT QUOTE}}<cite>{{SOURCE · TIMESTAMP}}</cite></blockquote>
+
+  <!-- BARS: a few numbers to compare. Width is the value as a share of the largest. -->
+  <figure class="diagram">
+    <div class="plate">
+      <span class="plate-head">{{WHAT IS COMPARED}}</span>
+      <div class="bar"><div>{{ITEM}}<b>{{VALUE}}</b></div><div class="track"><i style="width:48%"></i></div></div>
+      <div class="bar"><div>{{ITEM}}<b>{{VALUE}}</b></div><div class="track"><i class="acc" style="width:81%"></i></div></div>
+    </div>
+    <figcaption>{{HOW EACH NUMBER WAS WORKED OUT}}</figcaption>
+  </figure>
+
+  <!-- DEEP DIVE: detail only some readers want. Say in the summary what is inside. -->
+  <details class="deep-dive"><summary>Deep dive: {{WHAT IS INSIDE}}</summary><div class="deep-body">
+    <p>{{DETAIL}}</p>
+  </div></details>
+</section>
+
+<!-- PART: a hairline and an italic intro that opens with the part name in bold. -->
+<div class="part">
+  <p><strong>{{PART NAME}}.</strong> {{ONE SENTENCE ON WHAT THIS PART COVERS}}</p>
+</div>
+
+<section class="chapter" id="how">
+  <h2>{{CHAPTER 2 TITLE}}</h2>
+
+  <!-- STEPS: a process in order. -->
+  <figure class="diagram">
+    <div class="plate">
+      <span class="plate-head">{{PROCESS NAME}}</span>
+      <ol class="steps">
+        <li><i>1</i><b>{{STEP}}</b>{{WHAT HAPPENS}}</li>
+        <li><i>2</i><b>{{STEP}}</b>{{WHAT HAPPENS}}</li>
+      </ol>
+    </div>
+  </figure>
+
+  <!-- FORMULA: a short rule set worth remembering, one line each. -->
+  <figure class="diagram">
+    <div class="plate">
+      <ol class="formula">
+        <li><div>{{RULE}}<span>{{WHY OR AN EXAMPLE}}</span></div></li>
+        <li><div>{{RULE}}<span>{{WHY OR AN EXAMPLE}}</span></div></li>
+      </ol>
+    </div>
+  </figure>
+
+  <!-- TEARDOWN: walk through a video or text beat by beat. -->
+  <figure class="diagram">
+    <div class="plate script">
+      <div class="row"><b class="date">{{0:00}}</b><span>"{{EXACT LINE}}"<small>{{WHAT IT DOES}}</small></span></div>
+    </div>
+  </figure>
+
+  <!-- BEFORE / AFTER: how a view or a number changed. -->
+  <figure class="diagram">
+    <div class="plate">
+      <div class="ba">
+        <div class="h">Topic</div><div class="h">Before</div><div class="h">After</div>
+        <div class="t">{{TOPIC}}</div><div><span class="lbl">Before</span>{{BEFORE}}</div><div class="after"><span class="lbl">After</span>{{AFTER}}</div>
+      </div>
+    </div>
+  </figure>
+
+  <!-- NOTE: one caveat the reader must not miss. Use sparingly. -->
+  <div class="note"><strong>{{CAVEAT IN ONE LINE}}.</strong> {{WHY IT MATTERS}}</div>
+
+  <!-- WATCH CARD: a timestamped source video. Add &t=<seconds>s to the link. -->
+  <aside class="watch-card"><div class="watch-head"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="8.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8.3 6.8L13.5 10L8.3 13.2V6.8Z" fill="currentColor"/></svg><b>Watch on YouTube</b></div><a href="https://www.youtube.com/watch?v={{ID}}&amp;t={{SECONDS}}s" target="_blank" rel="noopener noreferrer">{{SPEAKER · TOPIC (M:SS)}}</a><span>{{WHAT TO WATCH FOR}}</span></aside>
+</section>
+
+<div class="part">
+  <p><strong>{{FINAL PART NAME}}.</strong> {{WHAT TRANSFERS TO THE READER. Say that this part is your reading, not the source's words.}}</p>
+</div>
+
+<!-- YOUR CALL: the decisions the reader should make. Answers live in the URL hash and copy out as text. -->
+<section class="chapter" id="call">
+  <h2>{{e.g. Your call}}</h2>
+  <p>{{HOW TO USE THIS: vote on each claim, tick what you would do, then copy your answers back.}}</p>
+
+  <h3>Do you agree?</h3>
+  <div class="thesis">
+    <!-- data-short is the label used in the copied answers. -->
+    <div class="thesis-item" data-short="{{SHORT LABEL}}"><p><strong>{{CLAIM}}.</strong> {{WHAT FOLLOWS IF IT IS TRUE}}</p><div class="seg" role="group" aria-label="Claim 1"><button type="button" data-v="a" aria-pressed="false">Agree</button><button type="button" data-v="u" aria-pressed="false">Not sure</button><button type="button" data-v="d" aria-pressed="false">Disagree</button></div></div>
+  </div>
+
+  <h3>{{TIER, e.g. Start this month}}</h3>
+  <p class="tier-note">{{WHY THESE COME FIRST}}</p>
+  <div class="picks">
+    <label class="pick"><input type="checkbox" data-p="1" /><div><b>{{ACTION, starting with a verb}}</b><span>{{WHAT IT INVOLVES AND WHY}}</span></div></label>
+  </div>
+
+  <details class="deep-dive"><summary>{{e.g. Later, or when the situation fits}}</summary><div class="deep-body">
+    <div class="picks compact">
+      <label class="pick"><input type="checkbox" data-p="2" /><div><b>{{ACTION}}</b><span>{{ONE LINE}}</span></div></label>
+    </div>
+  </div></details>
+
+  <div class="answer" data-title="{{TOPIC}} answers">
+    <label for="notes">Anything else? (optional)</label>
+    <textarea id="notes" rows="3" placeholder="{{EXAMPLE NOTE}}"></textarea>
+    <pre id="answerOut"></pre>
+    <div class="answer-actions">
+      <button type="button" class="btn btn-primary" id="copyAnswers">Copy my answers</button>
+      <button type="button" class="btn" id="resetAnswers">Clear</button>
+      <small>{{WHERE TO PASTE THEM, e.g. Paste the copied text into the thread.}}</small>
+    </div>
+  </div>
+</section>
+
+<!-- WORDS: the glossary the dotted terms read from. A dt must match its term's data-key, ignoring case.
+     Keep the search box for more than about 15 terms; delete it and #dictCount for fewer. -->
+<section class="chapter" id="words">
+  <h2>Words and sources</h2>
+  <input type="search" id="dictSearch" class="search-input" placeholder="Filter definitions" aria-label="Filter definitions" />
+  <div id="dictCount" class="dict-count"></div>
+  <dl class="gloss-grid">
+    <div class="gloss-item"><dt>{{term}}</dt><dd>{{PLAIN-ENGLISH DEFINITION, one or two sentences}}</dd></div>
+  </dl>
+
+  <!-- Public URLs only. Local paths and private links break after upload. -->
+  <div class="src-group" style="margin-top:34px">
+    <h3>{{SOURCE GROUP}}</h3>
+    <ul>
+      <li><a href="https://example.com/{{SOURCE}}" target="_blank" rel="noopener noreferrer">{{SOURCE TITLE}}</a> ({{LENGTH OR DATE}})</li>
+    </ul>
+  </div>
+  <p class="fine">{{AS-OF DATE for counts, and how quotes were checked}}</p>
+</section>
+
+      </main>
+    </div>
+  </div>
+
+  <div id="tip" role="tooltip" hidden></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+const $ = id => document.getElementById(id);
+const root = document.documentElement;
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Sidebar toggle
+const shellEl = $('shell'), sidebarBtn = $('sidebarBtn');
+sidebarBtn.addEventListener('click', () => {
+  const hidden = shellEl.classList.toggle('sidebar-hidden');
+  sidebarBtn.textContent = hidden ? 'Show sidebar' : 'Hide sidebar';
+  sidebarBtn.setAttribute('aria-expanded', String(!hidden));
+});
+
+// Theme: follows the system on load, then the button
+const themeBtn = $('themeBtn');
+let dark = matchMedia('(prefers-color-scheme: dark)').matches;
+function applyTheme() {
+  root.setAttribute('data-theme', dark ? 'dark' : 'light');
+  themeBtn.textContent = dark ? 'Light mode' : 'Dark mode';
+}
+applyTheme();
+themeBtn.addEventListener('click', () => { dark = !dark; applyTheme(); });
+
+// Toast + copy
+function showToast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => t.classList.remove('show'), 2200);
+}
+async function copyText(text, ok) {
+  try { await navigator.clipboard.writeText(text); showToast(ok); }
+  catch { showToast('Select the text and copy it by hand'); }
+}
+$('shareBtn').addEventListener('click', () => copyText(location.href, 'Link copied'));
+
+// In-page jumps scroll without touching the hash, which holds saved answers
+const mobileNav = $('mobileNav');
+document.querySelectorAll('a[data-jump]').forEach(a => {
+  a.addEventListener('click', e => {
+    const el = document.getElementById(a.getAttribute('href').slice(1));
+    if (!el) return;
+    e.preventDefault();
+    el.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    if (mobileNav && mobileNav.open) mobileNav.open = false;
+  });
+});
+
+// Dotted terms: hover with a mouse, tap or focus to pin. Definitions come from #words dt/dd.
+const tip = $('tip');
+const defs = Object.fromEntries(Array.from(document.querySelectorAll('#words dt'), d => [d.textContent.trim().toLowerCase(), [d.textContent.trim(), d.nextElementSibling.textContent.trim()]]));
+let active = null, pin = false, delay;
+function closeTip() { tip.hidden = true; active = null; pin = false; }
+function define(t) {
+  clearTimeout(delay);
+  const entry = defs[t.dataset.key.toLowerCase()];
+  if (!entry) return;
+  active = t;
+  const b = document.createElement('b');
+  b.textContent = entry[0];
+  tip.replaceChildren(b, document.createTextNode(entry[1]));
+  tip.hidden = false;
+  const r = t.getBoundingClientRect(), h = tip.offsetHeight, w = tip.offsetWidth;
+  tip.style.left = Math.max(10, Math.min(innerWidth - w - 10, r.left)) + 'px';
+  tip.style.top = (r.bottom + h + 14 < innerHeight ? r.bottom + 8 : Math.max(10, r.top - h - 8)) + 'px';
+}
+document.querySelectorAll('.term').forEach(t => {
+  const entry = defs[t.dataset.key.toLowerCase()];
+  if (entry) t.setAttribute('aria-label', t.textContent + '. ' + entry[1]);
+  t.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse' && !pin) define(t); });
+  t.addEventListener('pointerleave', () => { if (!pin) delay = setTimeout(closeTip, 250); });
+  t.addEventListener('focus', () => { pin = false; define(t); });
+  t.addEventListener('blur', () => { if (active === t && !pin) closeTip(); });
+  t.addEventListener('click', e => { e.preventDefault(); if (pin && active === t) closeTip(); else { define(t); pin = true; } });
+});
+tip.addEventListener('pointerenter', () => clearTimeout(delay));
+tip.addEventListener('pointerleave', () => { if (!pin) closeTip(); });
+document.addEventListener('click', e => { if (!e.target.closest('.term, #tip')) closeTip(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeTip(); if (mobileNav) mobileNav.open = false; } });
+
+// Dictionary filter (optional)
+const dictSearch = $('dictSearch'), dictCount = $('dictCount');
+const dictItems = Array.from(document.querySelectorAll('#words .gloss-item'));
+function countDefs(shown) { if (dictCount) dictCount.textContent = `Showing ${shown} of ${dictItems.length} terms`; }
+if (dictSearch) {
+  countDefs(dictItems.length);
+  dictSearch.addEventListener('input', () => {
+    const q = dictSearch.value.trim().toLowerCase();
+    let shown = 0;
+    for (const item of dictItems) {
+      const match = !q || item.textContent.toLowerCase().includes(q);
+      item.classList.toggle('hidden', !match);
+      if (match) shown++;
+    }
+    countDefs(shown);
+  });
+}
+
+// Explorer (optional): markers and list buttons share data-i; stories come from #exData
+const exDataEl = $('exData');
+if (exDataEl) {
+  const exData = JSON.parse(exDataEl.textContent);
+  const exDots = Array.from(document.querySelectorAll('.ex-dot'));
+  const exBtns = Array.from(document.querySelectorAll('.ex-btn'));
+  const readout = $('exReadout');
+  const selectEx = i => {
+    exDots.forEach(d => d.classList.toggle('on', +d.dataset.i === i));
+    exBtns.forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.i === i)));
+    const d = exData[i];
+    if (!d) return;
+    const s = document.createElement('strong');
+    s.textContent = [d.when, d.title].filter(Boolean).join(' · ') + ' ';
+    readout.replaceChildren(s, document.createTextNode(d.body + ' '));
+    if (d.href) {
+      const a = document.createElement('a');
+      a.href = d.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = d.link || 'Source';
+      readout.append(a);
+    }
+  };
+  exDots.forEach(d => {
+    d.addEventListener('click', () => selectEx(+d.dataset.i));
+    d.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectEx(+d.dataset.i); } });
+  });
+  exBtns.forEach(b => b.addEventListener('click', () => selectEx(+b.dataset.i)));
+}
+
+// Draw each chart line once when it first scrolls into view
+if (!reduceMotion && 'IntersectionObserver' in window) document.querySelectorAll('.c-line').forEach(line => {
+  const len = line.getTotalLength();
+  line.style.strokeDasharray = len;
+  line.style.strokeDashoffset = len;
+  const io = new IntersectionObserver(es => {
+    if (es.some(e => e.isIntersecting)) {
+      line.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], { duration: 1400, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' });
+      io.disconnect();
+    }
+  }, { threshold: 0.4 });
+  io.observe(line.closest('svg'));
+});
+
+// Your call (optional): votes, picks and notes live in the URL hash (#s=..&p=..&n=..)
+const thesisItems = Array.from(document.querySelectorAll('.thesis-item'));
+const boxes = Array.from(document.querySelectorAll('.pick input'));
+const notes = $('notes'), out = $('answerOut');
+if (out) {
+  const word = { a: 'agree', u: 'not sure', d: 'disagree' };
+  const answerTitle = out.closest('.answer').dataset.title || document.title;
+  const getState = () => ({
+    t: thesisItems.map(it => { const p = it.querySelector('[aria-pressed="true"]'); return p ? p.dataset.v : '-'; }).join(''),
+    p: boxes.filter(b => b.checked).map(b => b.dataset.p).join('.'),
+    n: notes ? notes.value : ''
+  });
+  const render = () => {
+    const s = getState();
+    const lines = [answerTitle];
+    if (thesisItems.length) lines.push('Thesis: ' + thesisItems.map((it, i) => (i + 1) + ' ' + (it.dataset.short || 'claim') + ' = ' + (word[s.t[i]] || 'no answer')).join('; '));
+    if (boxes.length) {
+      const picked = boxes.filter(b => b.checked).map(b => b.dataset.p + ' ' + b.closest('.pick').querySelector('b').textContent);
+      lines.push('Picks: ' + (picked.length ? picked.join('; ') : 'none yet'));
+    }
+    if (s.n.trim()) lines.push('Notes: ' + s.n.trim());
+    out.textContent = lines.join('\n');
+    const hash = 's=' + s.t + '&p=' + s.p + (s.n ? '&n=' + encodeURIComponent(s.n) : '');
+    try { history.replaceState(null, '', '#' + hash); } catch { location.hash = hash; }
+  };
+  const load = () => {
+    const h = location.hash.slice(1);
+    if (!h.startsWith('s=')) return;
+    const q = Object.fromEntries(h.split('&').map(kv => { const i = kv.indexOf('='); return [kv.slice(0, i), kv.slice(i + 1)]; }));
+    (q.s || '').split('').forEach((v, i) => {
+      const it = thesisItems[i]; if (!it) return;
+      it.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
+    });
+    const set = new Set((q.p || '').split('.').filter(Boolean));
+    boxes.forEach(b => { b.checked = set.has(b.dataset.p); });
+    if (q.n && notes) { try { notes.value = decodeURIComponent(q.n); } catch {} }
+  };
+  thesisItems.forEach(it => it.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+    const on = b.getAttribute('aria-pressed') === 'true';
+    it.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', 'false'));
+    b.setAttribute('aria-pressed', String(!on));
+    render();
+  })));
+  boxes.forEach(b => b.addEventListener('change', render));
+  if (notes) notes.addEventListener('input', render);
+  $('copyAnswers').addEventListener('click', () => copyText(out.textContent, 'Answers copied'));
+  $('resetAnswers').addEventListener('click', () => {
+    thesisItems.forEach(it => it.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', 'false')));
+    boxes.forEach(b => { b.checked = false; });
+    if (notes) notes.value = '';
+    render();
+    showToast('Cleared');
+  });
+  load();
+  if (location.hash.startsWith('#s=')) render(); else out.textContent = answerTitle + '\nNothing picked yet.';
+}
+
+// A plain #section hash on load scrolls to that section
+const startHash = location.hash.slice(1);
+if (startHash && !startHash.startsWith('s=')) { const el = document.getElementById(startHash); if (el) setTimeout(() => el.scrollIntoView(), 50); }
+
+// Reading progress + scroll spy
+const sections = Array.from(document.querySelectorAll('main section[id]'));
+const tocLinks = Array.from(document.querySelectorAll('.sidebar .toc-link'));
+function updateProgress() {
+  const max = Math.max(1, document.documentElement.scrollHeight - innerHeight);
+  const pct = Math.max(0, Math.min(100, Math.round(scrollY / max * 100)));
+  $('readProgressFill').style.width = pct + '%';
+  $('sideProgFill').style.width = pct + '%';
+  $('sideProgPct').textContent = pct + '%';
+  let cur = sections.length ? sections[0].id : '';
+  for (const s of sections) if (s.getBoundingClientRect().top <= 130) cur = s.id;
+  tocLinks.forEach(l => l.classList.toggle('active', l.getAttribute('href') === '#' + cur));
+}
+addEventListener('scroll', () => {
+  if (pin && active) {
+    const r = active.getBoundingClientRect();
+    if (r.bottom < 40 || r.top > innerHeight) closeTip(); else define(active);
+  } else closeTip();
+  updateProgress();
+}, { passive: true });
+updateProgress();
+  </script>
+</body>
+</html>

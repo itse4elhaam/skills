@@ -1,0 +1,292 @@
+#!/usr/bin/env node
+// longread: scaffold, check and extract Postplan longread pages.
+//   longread new <out.html> [--title "Page title"] [--force]
+//   longread check <page.html> [--json]
+//   longread extract <page.html>
+// Exit codes: 0 ok, 1 check found a FAIL, 2 usage or setup error. Diagnostics go to stderr.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { execSync } = require('child_process');
+
+const TEMPLATE = path.join(__dirname, '..', 'assets', 'template.html');
+const POSTPLAN_MAX_BYTES = 4194304;
+const MIN_TEXT_PX = 11;
+const VIEWPORTS = [{ width: 390, height: 844 }, { width: 1440, height: 900 }];
+
+function die(msg) { process.stderr.write('longread: ' + msg + '\n'); process.exit(2); }
+
+function loadPlaywright() {
+  try { return require('playwright'); } catch {}
+  try { return require(path.join(execSync('npm root -g', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(), 'playwright')); } catch {}
+  die('playwright is not installed. Install it globally with: npm i -g playwright');
+}
+
+async function launch() {
+  const { chromium } = loadPlaywright();
+  const candidates = [process.env.LONGREAD_CHROME, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].filter(Boolean);
+  const executablePath = candidates.find(p => fs.existsSync(p));
+  return chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+}
+
+function readPage(file) {
+  if (!file) die('give the page path');
+  const abs = path.resolve(file);
+  if (!fs.existsSync(abs)) die('no such file: ' + abs);
+  return { abs, html: fs.readFileSync(abs, 'utf8'), url: 'file://' + abs };
+}
+
+// ---------- new ----------
+function cmdNew(args) {
+  const out = args.find(a => !a.startsWith('--'));
+  if (!out) die('usage: longread new <out.html> [--title "Page title"] [--force]');
+  const abs = path.resolve(out);
+  if (fs.existsSync(abs) && !args.includes('--force')) die('refusing to overwrite ' + abs + ' (pass --force)');
+  let html = fs.readFileSync(TEMPLATE, 'utf8');
+  const ti = args.indexOf('--title');
+  if (ti >= 0 && args[ti + 1]) {
+    const esc = args[ti + 1].replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    html = html.replace('<title>{{TITLE}}</title>', `<title>${esc}</title>`);
+  }
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, html);
+  const left = (html.match(/\{\{/g) || []).length;
+  console.log(`Created ${abs} from the longread template. ${left} {{…}} placeholders to fill or delete; run: longread check ${out}`);
+}
+
+// ---------- check ----------
+function lineOf(html, idx) { return html.slice(0, idx).split('\n').length; }
+
+function staticChecks(html, bytes) {
+  const res = [];
+  const add = (level, msg) => res.push({ level, msg });
+  const ph = [...html.matchAll(/\{\{[^}]*\}\}/g)];
+  if (ph.length) add('FAIL', `${ph.length} unfilled {{…}} placeholders, first at lines ${ph.slice(0, 5).map(m => lineOf(html, m.index)).join(', ')}`);
+  else add('ok', 'no template placeholders left');
+  if (/<script[^>]+\bsrc\s*=/i.test(html)) add('FAIL', 'external <script src>: Postplan blocks it. Inline the script.');
+  if (/<iframe\b/i.test(html)) add('FAIL', '<iframe>: Postplan blocks it. Link out instead.');
+  if (/<form\b/i.test(html)) add('FAIL', '<form>: Postplan blocks it.');
+  if (/\b(localStorage|sessionStorage|indexedDB)\b|\bfetch\s*\(/.test(html)) add('FAIL', 'storage or fetch in the page: Postplan blocks it. Keep state in the URL hash.');
+  const local = [];
+  for (const m of html.matchAll(/\b(src|href|poster)\s*=\s*"([^"]*)"/gi)) {
+    const v = m[2].trim();
+    if (!v || /^(https?:|#|data:|mailto:|tel:)/i.test(v)) continue;
+    local.push(`${m[1]}="${v}" (line ${lineOf(html, m.index)})`);
+  }
+  if (local.length) add('FAIL', `local or relative links break after upload: ${local.slice(0, 4).join('; ')}${local.length > 4 ? ` and ${local.length - 4} more` : ''}`);
+  if (/class="[^"]*\b(part-title|eyebrow|kicker)\b/.test(html)) add('FAIL', 'eyebrow label above a heading (.part-title/.eyebrow/.kicker). Open the part with a bold run-in instead.');
+  if (bytes > POSTPLAN_MAX_BYTES) add('FAIL', `${bytes} bytes is over the Postplan limit of ${POSTPLAN_MAX_BYTES}`);
+  else if (bytes > POSTPLAN_MAX_BYTES * 0.85) add('WARN', `${bytes} bytes is close to the Postplan limit of ${POSTPLAN_MAX_BYTES}`);
+  return res;
+}
+
+// Runs inside the page: structure checks that need the DOM.
+function domChecks() {
+  const out = [];
+  const add = (level, msg) => out.push({ level, msg });
+  const ids = {};
+  document.querySelectorAll('[id]').forEach(e => { ids[e.id] = (ids[e.id] || 0) + 1; });
+  const dup = Object.keys(ids).filter(k => ids[k] > 1);
+  if (dup.length) add('FAIL', 'duplicate ids: ' + dup.slice(0, 8).join(', '));
+  const missing = new Set();
+  document.querySelectorAll('a[href^="#"]').forEach(a => { const id = a.getAttribute('href').slice(1); if (id && !document.getElementById(id)) missing.add('#' + id); });
+  document.querySelectorAll('[aria-labelledby]').forEach(e => e.getAttribute('aria-labelledby').split(/\s+/).forEach(id => { if (id && !document.getElementById(id)) missing.add(id + ' (aria-labelledby)'); }));
+  document.querySelectorAll('label[for]').forEach(l => { const id = l.getAttribute('for'); if (!document.getElementById(id)) missing.add(id + ' (label for)'); });
+  if (missing.size) add('FAIL', 'links or references to missing ids: ' + [...missing].slice(0, 8).join(', '));
+  const dts = new Set([...document.querySelectorAll('#words dt')].map(d => d.textContent.trim().toLowerCase()));
+  const terms = [...document.querySelectorAll('.term')];
+  const undefinedTerms = [...new Set(terms.map(t => t.dataset.key || '').filter(k => !dts.has(k.toLowerCase())))];
+  if (undefinedTerms.length) add('FAIL', 'dotted terms with no glossary entry (dt text must match data-key, ignoring case): ' + undefinedTerms.slice(0, 8).join(', '));
+  else add('ok', `${terms.length} dotted terms, all defined in #words`);
+  if (!terms.length) add('WARN', 'no dotted terms: wrap jargon in <button class="term" data-key="…">');
+  const used = new Set(terms.map(t => (t.dataset.key || '').toLowerCase()));
+  const unused = [...dts].filter(d => !used.has(d));
+  if (unused.length) add('WARN', 'glossary entries no dotted term points at: ' + unused.slice(0, 8).join(', '));
+  const side = [...document.querySelectorAll('.sidebar .toc-link')].map(a => a.getAttribute('href'));
+  const mob = [...document.querySelectorAll('.mobile-nav .toc-link')].map(a => a.getAttribute('href'));
+  if (side.join() !== mob.join()) add('WARN', 'sidebar and mobile chapter lists differ');
+  const chapters = [...document.querySelectorAll('main section[id]')].map(s => '#' + s.id);
+  const notInToc = chapters.filter(c => !side.includes(c));
+  if (notInToc.length) add('WARN', 'chapters missing from the sidebar: ' + notInToc.join(', '));
+  if (document.querySelector('.thesis-item, .pick') && !document.getElementById('answerOut')) add('FAIL', 'votes or picks without the answer box (#answerOut)');
+  const exData = document.getElementById('exData');
+  if (exData) {
+    let n = -1;
+    try { n = JSON.parse(exData.textContent).length; } catch { add('FAIL', '#exData is not valid JSON'); }
+    const btns = document.querySelectorAll('.ex-btn').length;
+    if (n >= 0 && n !== btns) add('FAIL', `#exData has ${n} entries but there are ${btns} .ex-btn buttons`);
+  }
+  const charts = [...document.querySelectorAll('.chart-wrap')];
+  charts.forEach((c, i) => {
+    if (c.querySelector('svg.cw') && !c.querySelector('svg.cn')) add('WARN', `chart ${i + 1} has no phone version (svg.cn); check its text size at 390px`);
+  });
+  return out;
+}
+
+// Runs inside the page at one viewport: layout checks on what is visible.
+function layoutChecks(minPx) {
+  const out = [];
+  const add = (level, msg) => out.push({ level, msg });
+  if (document.documentElement.scrollWidth > innerWidth + 1) add('FAIL', `page scrolls sideways (${document.documentElement.scrollWidth}px wide)`);
+  const small = [];
+  const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const seen = new Set();
+  while (walker.nextNode()) {
+    const n = walker.currentNode, el = n.parentElement;
+    if (!el || !n.textContent.trim() || seen.has(el)) continue;
+    seen.add(el);
+    if (el.closest('svg, script, style, title, desc, #tip, .toast, .sr-only')) continue;
+    if (!visible(el)) continue;
+    const px = parseFloat(getComputedStyle(el).fontSize);
+    if (px < minPx) small.push(`"${n.textContent.trim().slice(0, 24)}" ${px}px`);
+  }
+  const overlaps = [];
+  document.querySelectorAll('svg').forEach(svg => {
+    const r = svg.getBoundingClientRect();
+    if (!r.width || !svg.viewBox || !svg.viewBox.baseVal || !svg.viewBox.baseVal.width) return;
+    const k = r.width / svg.viewBox.baseVal.width;
+    const texts = [...svg.querySelectorAll('text')].filter(t => t.textContent.trim());
+    texts.forEach(t => {
+      const px = parseFloat(getComputedStyle(t).fontSize) * k;
+      if (px < minPx) small.push(`svg "${t.textContent.trim().slice(0, 18)}" ${px.toFixed(1)}px`);
+    });
+    const boxes = texts.map(t => { const b = t.getBoundingClientRect(); const pad = b.height * 0.2; return { t: t.textContent.trim(), l: b.left, r: b.right, top: b.top + pad, bot: b.bottom - pad }; });
+    for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i], b = boxes[j];
+      if (a.l < b.r && b.l < a.r && a.top < b.bot && b.top < a.bot) overlaps.push(`"${a.t}" × "${b.t}"`);
+    }
+  });
+  if (small.length) add('FAIL', `${small.length} visible text runs under ${minPx}px: ${small.slice(0, 6).join('; ')}`);
+  if (overlaps.length) add('WARN', 'chart labels overlap: ' + overlaps.slice(0, 6).join('; '));
+  return out;
+}
+
+async function cmdCheck(args) {
+  const json = args.includes('--json');
+  const { abs, html, url } = readPage(args.find(a => !a.startsWith('--')));
+  const results = staticChecks(html, Buffer.byteLength(html));
+  const browser = await launch();
+  try {
+    for (const vp of VIEWPORTS) {
+      const tag = `${vp.width}px`;
+      const page = await browser.newPage({ viewport: vp });
+      const errs = [];
+      page.on('pageerror', e => errs.push(e.message));
+      page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+      await page.goto(url);
+      await page.waitForTimeout(300);
+      if (vp.width === 1440) results.push(...await page.evaluate(domChecks));
+      results.push(...(await page.evaluate(layoutChecks, MIN_TEXT_PX)).map(r => ({ ...r, msg: `${tag}: ${r.msg}` })));
+      if (vp.width === 1440) results.push(...await interactions(page, browser, url));
+      if (errs.length) results.push({ level: 'FAIL', msg: `${tag}: script errors: ${[...new Set(errs)].slice(0, 4).join(' | ')}` });
+      else results.push({ level: 'ok', msg: `${tag}: no script errors, no sideways scroll` });
+      await page.close();
+    }
+  } finally { await browser.close(); }
+  const fails = results.filter(r => r.level === 'FAIL').length, warns = results.filter(r => r.level === 'WARN').length;
+  if (json) console.log(JSON.stringify({ file: abs, fails, warns, results }, null, 1));
+  else {
+    for (const r of results) console.log(`${r.level.padEnd(4)}  ${r.msg}`);
+    console.log(`\n${fails ? 'NOT READY' : 'READY'}: ${fails} fail, ${warns} warn. Next: impeccable first-viewport and detect, then the Neon review.`);
+  }
+  process.exit(fails ? 1 : 0);
+}
+
+async function interactions(page, browser, url) {
+  const res = [];
+  const add = (level, msg) => res.push({ level, msg });
+  await page.evaluate(() => { document.documentElement.style.scrollBehavior = 'auto'; });
+  // Dotted term opens its definition
+  const term = page.locator('.term:visible').first();
+  if (await term.count()) {
+    await term.click();
+    const tip = await page.evaluate(() => { const t = document.getElementById('tip'); return t && !t.hidden ? t.textContent.trim() : ''; });
+    add(tip ? 'ok' : 'FAIL', tip ? 'tapping a dotted term shows its definition' : 'tapping a dotted term shows nothing');
+    await page.keyboard.press('Escape');
+  }
+  // Theme toggle
+  const before = await page.getAttribute('html', 'data-theme');
+  await page.click('#themeBtn');
+  const after = await page.getAttribute('html', 'data-theme');
+  add(before !== after ? 'ok' : 'FAIL', before !== after ? 'theme button switches light and dark' : 'theme button does nothing');
+  await page.click('#themeBtn');
+  // Explorer
+  const exBtn = page.locator('.ex-btn').first();
+  if (await exBtn.count()) {
+    const r0 = await page.textContent('#exReadout');
+    await exBtn.click();
+    const r1 = await page.textContent('#exReadout');
+    const hit = page.locator('.ex-dot rect.hit:visible').last();
+    let dotOk = true;
+    if (await hit.count()) {
+      const i = await hit.evaluate(r => r.closest('.ex-dot').dataset.i);
+      await hit.click();
+      dotOk = await page.evaluate(i => [...document.querySelectorAll(`.ex-dot[data-i="${i}"]`)].some(d => d.classList.contains('on')), i);
+    }
+    add(r0 !== r1 && dotOk ? 'ok' : 'FAIL', r0 !== r1 && dotOk ? 'explorer buttons and markers update the readout' : 'explorer does not respond to a tap');
+  }
+  // Your call: answers survive in the hash and restore on reload
+  const seg = page.locator('.thesis-item .seg button').first();
+  const box = page.locator('.pick input').first();
+  if (await seg.count() || await box.count()) {
+    if (await seg.count()) await seg.click();
+    if (await box.count()) await box.check({ force: true });
+    const hash = await page.evaluate(() => location.hash);
+    const jump = page.locator('a[data-jump]').first();
+    if (await jump.count()) await jump.click();
+    const hashAfter = await page.evaluate(() => location.hash);
+    const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await p2.goto(url + hash);
+    const restored = await p2.evaluate(() => ({
+      seg: !!document.querySelector('.thesis-item [aria-pressed="true"]') || !document.querySelector('.thesis-item'),
+      box: !!document.querySelector('.pick input:checked') || !document.querySelector('.pick input')
+    }));
+    await p2.close();
+    const ok = hash.startsWith('#s=') && hashAfter === hash && restored.seg && restored.box;
+    add(ok ? 'ok' : 'FAIL', ok ? 'answers save to the link, survive in-page jumps and restore on reload' : `answers do not round-trip (hash ${hash || 'empty'}, after jump ${hashAfter || 'empty'}, restored ${JSON.stringify(restored)})`);
+  }
+  return res;
+}
+
+// ---------- extract ----------
+async function cmdExtract(args) {
+  const { url } = readPage(args.find(a => !a.startsWith('--')));
+  const browser = await launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(url);
+    const readouts = [];
+    const n = await page.locator('.ex-btn').count();
+    for (let i = 0; i < n; i++) {
+      await page.locator('.ex-btn').nth(i).click();
+      readouts.push(await page.textContent('#exReadout'));
+    }
+    const txt = await page.evaluate(() => {
+      document.querySelectorAll('details').forEach(d => { d.open = true; });
+      const shell = document.getElementById('shell');
+      if (shell) shell.classList.remove('sidebar-hidden');
+      const charts = [...document.querySelectorAll('svg')].filter(s => s.getBoundingClientRect().width > 0 && s.querySelector('text'))
+        .map(s => [...s.querySelectorAll('text')].map(t => t.textContent.trim()).filter(Boolean).join(' | '));
+      const topbar = document.querySelector('.topbar');
+      return {
+        top: topbar ? topbar.innerText.replace(/\n+/g, ' · ') : '',
+        charts,
+        main: (document.querySelector('.content-col') || document.body).innerText
+      };
+    });
+    const parts = ['TOP BAR: ' + txt.top];
+    txt.charts.forEach((c, i) => parts.push(`CHART ${i + 1} LABELS (text inside the chart, as drawn on screen): ${c}`));
+    if (readouts.length) parts.push('EXPLORER READOUTS (shown one at a time when an item is tapped):\n' + readouts.map((r, i) => `${i + 1}. ${r}`).join('\n'));
+    parts.push(txt.main);
+    console.log(parts.join('\n\n'));
+  } finally { await browser.close(); }
+}
+
+// ---------- main ----------
+const [cmd, ...rest] = process.argv.slice(2);
+const usage = 'usage: longread <new|check|extract> …\n  new <out.html> [--title "…"] [--force]   copy the template\n  check <page.html> [--json]                headless checks at 390 and 1440 px\n  extract <page.html>                       reading-order text for the Neon review';
+if (cmd === 'new') cmdNew(rest);
+else if (cmd === 'check') cmdCheck(rest).catch(e => die(e.stack || String(e)));
+else if (cmd === 'extract') cmdExtract(rest).catch(e => die(e.stack || String(e)));
+else { process.stderr.write(usage + '\n'); process.exit(cmd === '-h' || cmd === '--help' ? 0 : 2); }
