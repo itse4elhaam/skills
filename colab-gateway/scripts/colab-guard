@@ -7,7 +7,10 @@
 # The gateway calls the real binary directly, so it is never blocked here.
 set -euo pipefail
 
-REAL="${COLAB_GUARD_REAL:-$HOME/.local/share/uv/tools/google-colab-cli/bin/colab}"
+# The real colab-cli, reached through its Python module. Both ~/.local/bin/colab and the uv
+# tool's bin/colab point at this guard, so neither path can stop a runtime.
+PY="${COLAB_GUARD_PY:-$HOME/.local/share/uv/tools/google-colab-cli/bin/python3}"
+REAL="${COLAB_GUARD_REAL:-}"
 GATE="${COLAB_GUARD_GATE:-$HOME/.local/bin/colab-gate}"
 LOG_DIR="${COLAB_GATE_STATE_DIR:-$HOME/.local/state/colab-gate}"
 
@@ -75,4 +78,5 @@ case "$sub" in
     ;;
 esac
 
-exec "$REAL" "$@"
+if [ -n "$REAL" ]; then exec "$REAL" "$@"; fi
+exec "$PY" -c 'import sys; from colab_cli.cli import main; sys.argv[0] = "colab"; sys.exit(main())' "$@"
