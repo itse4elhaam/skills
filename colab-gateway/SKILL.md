@@ -60,6 +60,14 @@ colab-gate ready --ticket T31          # with --until-ready the ticket keeps fir
 
 A ticket that is not ready, or whose GPU types are all out of capacity, does not hold back later tickets that accept a different type. For example, an L4 still goes to the next job while a G4-only ticket waits.
 
+Pin a job Elhaam says must not lose its runtime:
+
+```bash
+colab-gate pin --ticket T31 --reason "Elhaam: do not let go"   # or --lease L40
+```
+
+The lease is never released, reclaimed for idling, swapped or handed off, and its runtime keeps getting keep-alives, until its owner runs `colab-gate release --lease <L> --delivered`. `--user-confirmed` does not override a pin.
+
 ## See what is happening
 
 ```bash

@@ -753,8 +753,11 @@ def new_lease(st: dict[str, Any], ticket: dict[str, Any], mode_: str, pid: int |
     lid = f"L{st['seq']}"
     lease = {"id": lid, "job": ticket["job"], "session": session, "accel": rt["accel"],
              "acquired": now(), "renewed": now(), "pid": pid, "mode": mode_,
-             "waited_s": round(now() - ticket.get("created_orig", ticket["created"])), "owner": ticket.get("owner")}
+             "waited_s": round(now() - ticket.get("created_orig", ticket["created"])), "owner": ticket.get("owner"),
+             **({"pinned": ticket["pinned"]} if ticket.get("pinned") else {})}
     st["leases"][lid] = lease
+    if lease.get("pinned"):
+        log("lease_pinned", "warn", lease=lid, session=session, job=lease["job"], reason=lease["pinned"])
     rt.update(state="leased", lease=lid, last_used=now())
     rt.pop("granted_to", None)
     st["tickets"] = [t for t in st["tickets"] if t["id"] != ticket["id"]]
@@ -957,7 +960,20 @@ def cmd_release(a: argparse.Namespace) -> int:
                        f" add --user-confirmed: colab-gate release --lease {lid}" + (" --stop" if a.stop else "") +
                        " --user-confirmed")
                 return EXIT_REFUSED
+        if lid and st["leases"][lid].get("pinned") and not getattr(a, "delivered", False):
+            l = st["leases"][lid]
+            log("release_pinned_refused", "warn", lease=lid, job=l["job"], session=l["session"], caller=caller_owner(a))
+            eprint(f"[colab-gate] REFUSED: lease {lid} ({l['job']} on {l['session']}) is pinned ({l['pinned']}).\n"
+                   "  It is held until its owner confirms delivery: colab-gate release --lease "
+                   f"{lid} --delivered. No release, swap or hand-off before that.")
+            return EXIT_REFUSED
+        if lid and st["leases"][lid].get("pinned"):
+            log("lease_unpinned", "warn", lease=lid, job=st["leases"][lid]["job"], reason="owner confirmed delivery")
         session = st["leases"][lid]["session"] if lid else a.session
+        if session and session in st["runtimes"] and not lid and any(
+                l.get("pinned") and l["session"] == session for l in st["leases"].values()):
+            eprint(f"[colab-gate] REFUSED: {session} is held by a pinned lease; release that lease with --delivered")
+            return EXIT_REFUSED
         if session and session not in st["runtimes"]:
             hit = next((x for x in st["observed"]["assignments"] if x["name"] == session), None)
             if hit is None:
@@ -1096,6 +1112,7 @@ def cmd_tick(a: argparse.Namespace) -> int:
     refresh_observed(force=True)
     to_stop: list[tuple[str, str]] = []
     keepalive: list[str] = []
+    pinned_pings: list[str] = []
     with locked_state() as st:
         prune(st)
         m = mode(st)
@@ -1105,6 +1122,11 @@ def cmd_tick(a: argparse.Namespace) -> int:
                 st["leases"].pop(lid)
                 log("lease_dropped", "warn", lease=lid, session=l["session"], reason="runtime gone")
                 continue
+            if l.get("pinned"):
+                rt_p = st["runtimes"].get(l["session"])
+                if rt_p and now() - rt_p.get("last_keepalive", 0) > CFG["keepalive_minutes"] * 60:
+                    pinned_pings.append(l["session"])
+                continue  # pinned: no reclaim, no hand-off, until the owner releases with --delivered
             if l["mode"] == "run":
                 if not pid_alive(l.get("pid")):
                     finish_lease(st, lid, stop=False, reason="run process died")
@@ -1167,6 +1189,7 @@ def cmd_tick(a: argparse.Namespace) -> int:
             st.pop("swap", None)
     for s, why in to_stop:
         stop_runtime(s, why)
+    keepalive += [x for x in pinned_pings if x not in keepalive]
     for s in keepalive:
         res = colab(["exec", "-s", s, "--timeout", "120"], stdin="pass\n", timeout=180)
         with locked_state() as st:
@@ -1192,6 +1215,7 @@ def cmd_status(a: argparse.Namespace) -> int:
             "runtimes": [
                 {"session": r["session"], "accel": r["accel"], "state": r["state"], "origin": r["origin"],
                  "lease": r.get("lease"), "job": st["leases"].get(r.get("lease") or "", {}).get("job"),
+                 "pinned": st["leases"].get(r.get("lease") or "", {}).get("pinned"),
                  "owner": st["leases"].get(r.get("lease") or "", {}).get("owner"),
                  "held_s": round(now() - st["leases"][r["lease"]]["acquired"]) if r.get("lease") in st["leases"] else None,
                  "idle_s": round(now() - r["last_used"]) if r["state"] == "warm" else None,
@@ -1228,7 +1252,8 @@ def cmd_status(a: argparse.Namespace) -> int:
     if not view["runtimes"] and not view["foreign"]:
         print("  none")
     for r in view["runtimes"]:
-        detail = (f"leased {r['lease']} to {r['job']} for {mins(r['held_s'])}" if r["state"] == "leased"
+        detail = (f"leased {r['lease']} to {r['job']} for {mins(r['held_s'])}" + (" PINNED" if r.get("pinned") else "")
+                  if r["state"] == "leased"
                   else f"warm, idle {mins(r['idle_s'])}" if r["state"] == "warm" else r["state"])
         print(f"  {r['session']:<16} {r['accel']:<5} {detail}  [{r['origin']}]")
     for f in view["foreign"]:
@@ -1344,7 +1369,7 @@ def local_render_match(command: str) -> str | None:
     for tok in tokens + [";"]:
         if tok in (";", "&&", "||", "|", "&"):
             for k, t in enumerate(seg):
-                if os.path.basename(t) == "ffmpeg" and ffmpeg_heavy(seg[k + 1:]):
+                if os.path.basename(t).startswith("ffmpeg") and ffmpeg_heavy(seg[k + 1:]):
                     return "ffmpeg video encode"
             seg = []
         else:
@@ -1403,6 +1428,27 @@ def cmd_prioritize(a: argparse.Namespace) -> int:
             by=os.environ.get("T3CODE_THREAD_ID") or os.environ.get("USER"))
         print(f"{t['id']} moved from #{before} to #1 of {len(q)} ({t['cls']})"
               + ("; it is skipped until `colab-gate ready --ticket " + t["id"] + "`" if a.until_ready else ""))
+    return EXIT_OK
+
+
+def cmd_pin(a: argparse.Namespace) -> int:
+    """Pin a ticket (its future lease) or a lease: no release, swap or hand-off until the owner confirms delivery."""
+    with locked_state() as st:
+        if a.ticket:
+            t = next((x for x in st["tickets"] if x["id"] == a.ticket), None)
+            if t is None:
+                eprint(f"[colab-gate] ticket {a.ticket} not found")
+                return EXIT_USAGE
+            t["pinned"] = a.reason
+        else:
+            l = st["leases"].get(a.lease or "")
+            if l is None:
+                eprint(f"[colab-gate] lease {a.lease} not found")
+                return EXIT_USAGE
+            l["pinned"] = a.reason
+        log("pinned", "warn", ticket=a.ticket, lease=a.lease, reason=a.reason,
+            by=os.environ.get("T3CODE_THREAD_ID") or os.environ.get("USER"))
+        print(f"{a.ticket or a.lease} pinned: held until its owner runs `colab-gate release --lease <L> --delivered`")
     return EXIT_OK
 
 
@@ -1488,6 +1534,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--user-confirmed", action="store_true", help="Elhaam explicitly confirmed this release in the conversation (required for G4 and for another owner's lease)")
     sp.add_argument("--owner", help="your thread or job id, if the environment does not set one")
     sp.add_argument("--all", action="store_true", help="always refused: there is no bulk release")
+    sp.add_argument("--delivered", action="store_true", help="owner of a pinned lease confirms the job is delivered")
     sp.set_defaults(fn=cmd_release)
 
     sp = sub.add_parser("renew", help="mark a lease as still in use")
@@ -1536,6 +1583,13 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--reason", required=True, help="who decided and why; goes to the log")
     sp.add_argument("--until-ready", action="store_true", help="hold the head place but skip the ticket until `colab-gate ready`")
     sp.set_defaults(fn=cmd_prioritize)
+
+    sp = sub.add_parser("pin", help="hold a ticket's future lease (or a lease) until its owner confirms delivery")
+    g = sp.add_mutually_exclusive_group(required=True)
+    g.add_argument("--ticket")
+    g.add_argument("--lease")
+    sp.add_argument("--reason", required=True)
+    sp.set_defaults(fn=cmd_pin)
 
     sp = sub.add_parser("ready", help="mark a queued ticket ready (or --no) to take the next runtime")
     sp.add_argument("--ticket", required=True)
