@@ -1,0 +1,211 @@
+"""Tests for agent-guard. Pure checks against a fake /proc and a mock colab-gate; nothing is executed.
+Run: python3 -m unittest discover -s agent-guardrails/tests"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+GUARD = HERE.parent / "scripts" / "agent-guard"
+SAFE_INSTALL = HERE.parent / "scripts" / "safe-install"
+
+BLOCK = [
+    ("colab-stop", "colab stop --all"),
+    ("colab-stop", "false && colab stop -s gate-g4-7"),
+    ("colab-stop", "COLAB_GUARD_REAL=/x colab --logtostderr stop -s s1"),
+    ("colab-stop", "timeout 30 ~/.local/share/uv/tools/google-colab-cli/bin/colab stop -s s1"),
+    ("colab-stop", "colab sessions --all"),
+    ("colab-raw", "~/.local/share/uv/tools/google-colab-cli/bin/python3 -m colab_cli stop -s s1"),
+    ("colab-raw", "uvx --from google-colab-cli colab stop -s s1"),
+    ("colab-gate-stop", "colab-gate release -s gate-g4-7 --stop"),
+    ("colab-gate-stop", "colab-gate release --all"),
+    ("colab-gate-stop", "colab-gate release --all --stop --user-confirmed"),
+    ("capped-systemctl", "systemctl --user stop capped-heavy-2370330.scope"),
+    ("capped-systemctl", "systemctl --user kill 'capped-*'"),
+    ("kill-render", "pkill -f 'vstore.py render'"),
+    ("kill-render", "killall ffmpeg"),
+    ("kill-render", "kill $(pgrep -f remotion)"),
+    ("kill-render", "pgrep ffmpeg | xargs kill -9"),
+    ("kill-render", "kill -9 4242"),
+    ("kill-render", "kill -TERM -- -5151"),
+    ("kill-render", "kill -9 -1"),
+    ("rm-protected", "rm -rf ~/Videos/editing/podcast"),
+    ("rm-protected", "rm -fr $HOME/workspace/content/renders"),
+    ("rm-protected", "cd ~/workspace/content && rm -rf build"),
+    ("rm-protected", "rm -r -- ~/.t3/worktrees"),
+    ("rm-protected", "rm ~/Videos/editing/*.mp4"),
+    ("rm-protected", "rm -rf ~"),
+    ("rm-protected", "rm -rf ~/workspace"),
+    ("rm-protected", "sudo rm -rf ~/GoogleDrive-TrueDevs/x"),
+    ("rm-protected", "find ~/Videos -name '*.tmp' -delete"),
+    ("rm-protected", "find ~/Videos -exec rm {} +"),
+    ("rm-protected", "bash -lc 'rm -rf ~/.t3'"),
+    ("rm-protected", "eval rm -rf ~/Videos"),
+    ("rm-protected", "bash <<'EOF'\nset -e\nrm -rf ~/Videos/old\nEOF"),
+    ("rm-protected", "echo ok\nrm -rf ~/Videos"),
+    ("drive-delete", "rclone purge gdrive:renders"),
+    ("t3-state-db", "sqlite3 ~/.t3/userdata/statev2.sqlite 'delete from threads'"),
+    ("t3-state-db", "sqlite3 ~/.t3/userdata/state.sqlite"),
+    ("t3-state-db", "echo x > ~/.t3/userdata/statev2.sqlite"),
+    ("t3-state-db", "mv ~/.t3/userdata/statev2.sqlite /tmp/"),
+    ("t3-state-db", "cp /tmp/db ~/.t3/userdata/statev2.sqlite"),
+    ("t3-state-db", "python3 -c \"import sqlite3; sqlite3.connect('/home/x/.t3/userdata/statev2.sqlite').execute('UPDATE t SET a=1')\""),
+    ("t3-state-db", "python3 - <<EOF\nimport sqlite3\nc=sqlite3.connect('~/.t3/userdata/statev2.sqlite')\nc.execute('DELETE FROM x')\nEOF"),
+]
+
+ALLOW = [
+    "git commit -m 'block colab stop --all and rm -rf ~/Videos'",
+    "echo rm -rf ~/Videos",
+    "grep -rn 'colab stop' .",
+    "colab exec -s s1 --timeout 0 -f job.py",
+    "colab sessions",
+    "colab-gate release --lease L8",
+    "colab-gate release -s gate-l4-2 --stop --user-confirmed",
+    "colab-gate status --json",
+    "systemctl --user status capped-heavy-1.scope",
+    "systemctl --user stop colab-gate-tick.timer",
+    "kill 777",
+    "kill %1",
+    "pkill -P $$ sleep",
+    "pgrep -af ffmpeg",
+    "rm -rf /tmp/build ./node_modules",
+    "rm ~/Videos/editing/one-file.mp4",
+    "ls ~/Videos",
+    "rm -rf $OUT_DIR",
+    "sqlite3 -readonly ~/.t3/userdata/statev2.sqlite 'select count(*) from threads'",
+    "cp ~/.t3/userdata/statev2.sqlite /tmp/backup.sqlite",
+    "cat > /tmp/notes.sh <<'EOF'\nrm -rf ~/Videos\ncolab stop --all\nEOF",
+    "rclone ls gdrive:renders",
+    "AGENT_GUARD_CONFIRMED=rm-protected rm -rf ~/Videos/editing/scratch",
+    "AGENT_GUARD_CONFIRMED=kill-render,capped-systemctl systemctl --user stop capped-x.scope",
+]
+
+
+class GuardTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = Path(tempfile.mkdtemp(prefix="agent-guard-test-"))
+        proc = cls.tmp / "proc"
+        for pid, cgroup, cmd in [
+            (4242, "0::/user.slice/app.slice/other.scope\n", "ffmpeg\0-i\0in.mp4\0out.mp4\0"),
+            (5151, "0::/user.slice/app.slice/capped-heavy-9.scope\n", "python3\0job.py\0"),
+            (777, "0::/user.slice/app.slice/tmux.scope\n", "sleep\0100\0"),
+        ]:
+            d = proc / str(pid)
+            d.mkdir(parents=True)
+            (d / "cgroup").write_text(cgroup)
+            (d / "cmdline").write_bytes(cmd.encode())
+        cls.bin = cls.tmp / "bin"
+        cls.bin.mkdir()
+        cls.env = dict(os.environ, AGENT_GUARD_PROC=str(proc), AGENT_GUARD_STATE_DIR=str(cls.tmp / "state"),
+                       PATH=f"{cls.bin}:/usr/bin:/bin")
+
+    def check(self, cmd: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(GUARD), "check", "--cwd", str(Path.home()), "--", cmd],
+                              env=env or self.env, text=True, capture_output=True, timeout=30)
+
+    def test_blocks(self) -> None:
+        for rule, cmd in BLOCK:
+            with self.subTest(cmd=cmd):
+                r = self.check(cmd)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(f"BLOCKED ({rule})", r.stderr)
+                self.assertIn("Why:", r.stderr)
+                self.assertIn("Instead:", r.stderr)
+
+    def test_allows(self) -> None:
+        for cmd in ALLOW:
+            with self.subTest(cmd=cmd):
+                r = self.check(cmd)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_colab_rules_have_no_override(self) -> None:
+        r = self.check("AGENT_GUARD_CONFIRMED=colab-stop colab stop --all")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no override", r.stderr)
+
+    def test_hook_payloads_for_each_host(self) -> None:
+        payloads = [
+            ("claude", {"tool_name": "Bash", "cwd": "/tmp", "tool_input": {"command": "colab stop --all"}}),
+            ("codex", {"tool_name": "Bash", "cwd": "/tmp", "tool_input": {"command": ["bash", "-lc", "colab stop --all"]}}),
+            ("opencode", {"tool": "bash", "cwd": "/tmp", "args": {"command": "colab stop --all"}}),
+        ]
+        for host, data in payloads:
+            with self.subTest(host=host):
+                r = subprocess.run([sys.executable, str(GUARD), "hook", "--host", host], input=json.dumps(data),
+                                   env=self.env, text=True, capture_output=True, timeout=30)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("colab-stop", r.stderr)
+        ok = {"tool_name": "Read", "tool_input": {"file_path": "/etc/hosts"}}
+        for raw in (json.dumps(ok), "not json", ""):
+            r = subprocess.run([sys.executable, str(GUARD), "hook"], input=raw, env=self.env, text=True,
+                               capture_output=True, timeout=30)
+            self.assertEqual(r.returncode, 0, "non-shell tools and broken input are allowed (fail open)")
+
+    def test_delegated_colab_only_render(self) -> None:
+        gate = self.bin / "colab-gate"
+        gate.write_text("#!/bin/sh\ncase \"$3\" in *libx264*) echo 'local rendering is off; use colab-gate run' >&2; exit 3;;"
+                        " *boom*) exit 1;; esac\nexit 0\n")
+        gate.chmod(0o755)
+        try:
+            r = self.check("ffmpeg -i a.mov -c:v libx264 out.mp4")
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("colab-only-render", r.stderr)
+            self.assertIn("local rendering is off", r.stderr)
+            self.assertEqual(self.check("ffmpeg -i a.mov -c copy out.mp4").returncode, 0)
+            self.assertEqual(self.check("ffmpeg boom").returncode, 0, "other non-zero exits allow")
+        finally:
+            gate.unlink()
+        self.assertEqual(self.check("ffmpeg -i a.mov -c:v libx264 out.mp4").returncode, 0, "missing gate allows")
+
+
+class SafeInstallTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="safe-install-test-"))
+        self.src = self.tmp / "guard"
+        self.src.write_text("#!/bin/sh\n# colab-guard marker\necho guard 1.1\n")
+        self.src.chmod(0o755)
+        self.dest = self.tmp / "bin" / "colab"
+        self.dest.parent.mkdir()
+        self.dest.write_text("#!/bin/sh\necho REAL BINARY\n")
+        self.dest.chmod(0o755)
+        # An interactive alias must not matter: run through a shell where mv/cp prompt.
+        self.env = dict(os.environ, BASH_ENV=str(self.tmp / "aliases.sh"))
+        (self.tmp / "aliases.sh").write_text("shopt -s expand_aliases\nalias mv='mv -i'\nalias cp='cp -i'\n")
+
+    def run_si(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(SAFE_INSTALL), *args], env=self.env, text=True, capture_output=True,
+                              timeout=30, stdin=subprocess.DEVNULL)
+
+    def test_copy_replaces_and_verifies(self) -> None:
+        r = self.run_si("--marker", "colab-guard marker", "--check", "--version", str(self.src), str(self.dest))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("colab-guard marker", self.dest.read_text())
+        self.assertTrue(os.access(self.dest, os.X_OK))
+        self.assertIn("verified", r.stdout)
+
+    def test_link_mode_replaces_existing_file(self) -> None:
+        r = self.run_si("--link", "--marker", "colab-guard marker", str(self.src), str(self.dest))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(os.path.realpath(self.dest), str(self.src.resolve()))
+
+    def test_missing_marker_fails_loudly_and_keeps_old(self) -> None:
+        r = self.run_si("--marker", "NOT THERE", str(self.src), str(self.dest))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FAILED", r.stderr)
+        self.assertIn("REAL BINARY", self.dest.read_text(), "the old file stays when verification fails")
+
+    def test_failing_check_command_fails_loudly(self) -> None:
+        bad = self.tmp / "bad"
+        bad.write_text("#!/bin/sh\n# colab-guard marker\nexit 1\n")
+        bad.chmod(0o755)
+        r = self.run_si("--marker", "colab-guard marker", "--check", "--version", str(bad), str(self.dest))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("FAILED", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

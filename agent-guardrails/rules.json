@@ -1,0 +1,89 @@
+{
+  "_doc": "agent-guard rules. One file for every agent host. Each rule names a built-in check (see scripts/agent-guard) and carries the message an agent sees when it is blocked. Paths take ~ and globs. A rule with overridable=true runs only when the command is prefixed with AGENT_GUARD_CONFIRMED=<rule id>, and agents add that prefix only after Elhaam explicitly says yes in the conversation.",
+  "override_env": "AGENT_GUARD_CONFIRMED",
+  "protected_roots": [
+    "~/Videos",
+    "~/workspace/content",
+    "~/.t3",
+    "~/GoogleDrive",
+    "~/GoogleDrive-*"
+  ],
+  "t3_state_db": [
+    "~/.t3/userdata/state.sqlite*",
+    "~/.t3/userdata/statev2.sqlite*",
+    "~/.t3/userdata/server-owner.sqlite*"
+  ],
+  "render_words": ["ffmpeg", "remotion", "vstore", "render", "blender", "capped", "proto_fanout", "colab_batch", "chrome-headless-shell"],
+  "render_cmdline_patterns": [
+    "vstore\\.py\\s+render", "render[\\w-]*\\.(py|mjs|sh)", "remotion", "\\bffmpeg\\b", "proto_fanout\\.py",
+    "colab_batch", "capped\\.sh", "\\bblender\\b", "colab(-gate)?\\s+(exec|run|upload|download)"
+  ],
+  "delegated": [
+    {
+      "id": "colab-only-render",
+      "_doc": "The colab-gateway owns these patterns. agent-guard only asks it, for commands that mention a prefilter word. Exit 3 blocks with its stderr; anything else (including a missing binary) allows.",
+      "argv": ["colab-gate", "local-ok", "--command"],
+      "prefilter": ["reelx", "render", "remotion", "ffmpeg", "blender", "capped"],
+      "block_exit": 3,
+      "timeout_s": 5
+    }
+  ],
+  "rules": [
+    {
+      "id": "colab-stop",
+      "check": "colab_stop",
+      "overridable": false,
+      "why": "`colab stop` (and any `--all`) kills Colab runtimes that other threads' renders are using. On Dec 19 one `colab stop --all` killed every runtime mid-render.",
+      "instead": "Return your own lease with `colab-gate release --lease <L>`. To really stop a runtime, use `colab-gate release -s <session> --stop` and relay its refusal to Elhaam."
+    },
+    {
+      "id": "colab-raw",
+      "check": "colab_raw",
+      "overridable": false,
+      "why": "This reaches colab-cli behind the colab-guard (the uv tool's Python module, its bin/colab, or a COLAB_GUARD_*/COLAB_GATE_COLAB_BIN override), so nothing protects live runtimes.",
+      "instead": "Use plain `colab` for exec/upload/download/ssh and `colab-gate` for acquire/release (see the colab-gateway skill)."
+    },
+    {
+      "id": "colab-gate-stop",
+      "check": "colab_gate_stop",
+      "overridable": false,
+      "why": "`colab-gate release --stop` ends a VM, and `--all` would take other threads' runtimes. A G4, or a runtime other work wants, is released only when Elhaam explicitly says so.",
+      "instead": "Use `colab-gate release --lease <L>` (no --stop) to hand the runtime back to the pool. If you need it stopped, ask Elhaam, and add --user-confirmed only on his explicit yes. `--all` is never allowed."
+    },
+    {
+      "id": "capped-systemctl",
+      "check": "capped_systemctl",
+      "overridable": true,
+      "why": "capped-* units are running renders and heavy jobs, often another thread's. Stopping or killing one loses the work in progress.",
+      "instead": "Leave it running. Check what it is with `systemctl --user status <unit>` and ask the owning thread or Elhaam."
+    },
+    {
+      "id": "kill-render",
+      "check": "kill_render",
+      "overridable": true,
+      "why": "This signals a render process (ffmpeg, remotion, vstore render, blender) or a process inside a capped-* scope. Those are usually another thread's renders.",
+      "instead": "Kill only processes you started, by the PID you recorded (or `pkill -P $$`). If a render must stop, ask Elhaam."
+    },
+    {
+      "id": "rm-protected",
+      "check": "rm_protected",
+      "overridable": true,
+      "why": "Recursive deletes under ~/Videos, the content repo, ~/.t3 or the Drive mounts destroy footage, renders or T3 Code state that cannot be rebuilt.",
+      "instead": "Delete the exact files you created, without -r, or move them to the trash with `gio trash <path>`. For media cleanup follow the content-media skill."
+    },
+    {
+      "id": "drive-delete",
+      "check": "drive_delete",
+      "overridable": true,
+      "why": "rclone purge/delete/deletefile/rmdirs removes files from Google Drive.",
+      "instead": "Follow the upload-to-drive and content-media skills, and ask Elhaam before deleting anything on Drive."
+    },
+    {
+      "id": "t3-state-db",
+      "check": "t3_state_db",
+      "overridable": true,
+      "why": "Writing to, moving or deleting T3 Code's state database (~/.t3/userdata/state*.sqlite, server-owner.sqlite) can corrupt every thread while T3 Code is running.",
+      "instead": "Read with `sqlite3 -readonly <db>`. Change threads through the t3 CLI or the T3 Code MCP tools."
+    }
+  ]
+}

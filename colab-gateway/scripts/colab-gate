@@ -25,7 +25,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 HOME = Path.home()
 STATE_DIR = Path(os.environ.get("COLAB_GATE_STATE_DIR", HOME / ".local/state/colab-gate"))
@@ -130,6 +130,22 @@ def mins(seconds: float) -> str:
 
 def eprint(*a: Any) -> None:
     print(*a, file=sys.stderr, flush=True)
+
+
+# Who is calling: the owning thread or job. Leases remember it, and only the owner (or Elhaam,
+# via --user-confirmed) may release or stop them. T3 Code sets T3CODE_THREAD_ID in every agent shell.
+OWNER_ENV = ("COLAB_GATE_OWNER", "T3CODE_THREAD_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
+
+
+def caller_owner(a: argparse.Namespace | None = None) -> str | None:
+    explicit = getattr(a, "owner", None) if a is not None else None
+    if explicit:
+        return str(explicit)
+    for key in OWNER_ENV:
+        val = os.environ.get(key, "").strip()
+        if val:
+            return val
+    return None
 
 
 def load_config() -> dict[str, Any]:
@@ -635,13 +651,13 @@ def new_lease(st: dict[str, Any], ticket: dict[str, Any], mode_: str, pid: int |
     lid = f"L{st['seq']}"
     lease = {"id": lid, "job": ticket["job"], "session": session, "accel": rt["accel"],
              "acquired": now(), "renewed": now(), "pid": pid, "mode": mode_,
-             "waited_s": round(now() - ticket["created"])}
+             "waited_s": round(now() - ticket["created"]), "owner": ticket.get("owner")}
     st["leases"][lid] = lease
     rt.update(state="leased", lease=lid, last_used=now())
     rt.pop("granted_to", None)
     st["tickets"] = [t for t in st["tickets"] if t["id"] != ticket["id"]]
     log("lease_acquired", lease=lid, ticket=ticket["id"], job=ticket["job"], session=session,
-        accel=rt["accel"], waited=lease["waited_s"])
+        accel=rt["accel"], waited=lease["waited_s"], owner=lease["owner"])
     return lease
 
 
@@ -701,7 +717,7 @@ def cmd_acquire(a: argparse.Namespace) -> int:
             st["seq"] += 1
             t = {"id": f"T{st['seq']}", "job": a.job, "cls": cls,
                  "order": [g.strip().upper() for g in a.gpu_order.split(",")] if a.gpu_order else None,
-                 "created": now(), "last_seen": now(), "pid": pid, "grant": None}
+                 "created": now(), "last_seen": now(), "pid": pid, "grant": None, "owner": caller_owner(a)}
             bad = [g for g in (t["order"] or []) if g not in GPU_TYPES]
             if bad:
                 eprint(f"[colab-gate] unknown GPU type(s) {bad}; choose from {GPU_TYPES}")
@@ -770,10 +786,32 @@ def resolve_lease(st: dict[str, Any], lease: str | None, session: str | None) ->
 
 def cmd_release(a: argparse.Namespace) -> int:
     """Return a lease to the pool. Stopping a runtime goes through the release guard."""
+    if getattr(a, "all", False):
+        log("release_all_refused", "warn", owner=caller_owner(a))
+        eprint("[colab-gate] REFUSED: there is no bulk release. `--all` would take runtimes from other threads' jobs,"
+               " so it is always refused, even with --user-confirmed.\n"
+               "  Release only your own lease: colab-gate release --lease <L>   (see `colab-gate status`)")
+        return EXIT_REFUSED
     refresh_usage()
     refresh_observed()
     with locked_state() as st:
         lid = resolve_lease(st, a.lease, a.session)
+        if a.lease and not lid:
+            eprint(f"[colab-gate] lease {a.lease} is not active; nothing to release")
+            return EXIT_USAGE
+        if lid:
+            lease_owner = st["leases"][lid].get("owner")
+            me = caller_owner(a)
+            if lease_owner and lease_owner != me and not a.user_confirmed:
+                l = st["leases"][lid]
+                log("release_not_owner", "warn", lease=lid, job=l["job"], session=l["session"], owner=lease_owner,
+                    caller=me, stop=a.stop)
+                eprint(f"[colab-gate] REFUSED: lease {lid} ({l['job']} on {l['session']}) belongs to another thread or job"
+                       f" (owner {lease_owner}); you are {me or 'unidentified'}. Nothing was released.\n"
+                       "  Release only leases you acquired. If Elhaam explicitly tells you to take this one,"
+                       f" add --user-confirmed: colab-gate release --lease {lid}" + (" --stop" if a.stop else "") +
+                       " --user-confirmed")
+                return EXIT_REFUSED
         session = st["leases"][lid]["session"] if lid else a.session
         if session and session not in st["runtimes"]:
             hit = next((x for x in st["observed"]["assignments"] if x["name"] == session), None)
@@ -847,7 +885,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         return EXIT_USAGE
     cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
     ns = argparse.Namespace(job=a.job, cpu=a.cpu, gpu_order=a.gpu_order, ticket=None, no_wait=False,
-                            timeout=a.timeout, json=True, quiet=a.quiet)
+                            timeout=a.timeout, json=True, quiet=a.quiet, owner=getattr(a, "owner", None))
     import io
     buf = io.StringIO()
     real = sys.stdout
@@ -989,6 +1027,7 @@ def cmd_status(a: argparse.Namespace) -> int:
             "runtimes": [
                 {"session": r["session"], "accel": r["accel"], "state": r["state"], "origin": r["origin"],
                  "lease": r.get("lease"), "job": st["leases"].get(r.get("lease") or "", {}).get("job"),
+                 "owner": st["leases"].get(r.get("lease") or "", {}).get("owner"),
                  "held_s": round(now() - st["leases"][r["lease"]]["acquired"]) if r.get("lease") in st["leases"] else None,
                  "idle_s": round(now() - r["last_used"]) if r["state"] == "warm" else None,
                  "age_s": round(now() - r["created"])}
@@ -1103,6 +1142,8 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--cpu", action="store_true", help="ask for a high-RAM CPU runtime instead of a GPU")
         sp.add_argument("--gpu-order", help="comma list in preference order, e.g. G4,L4 (default from config)")
         sp.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+        sp.add_argument("--owner", help="owning thread or job id (default: $COLAB_GATE_OWNER, $T3CODE_THREAD_ID,"
+                        " $CODEX_THREAD_ID or $CLAUDE_CODE_SESSION_ID)")
 
     sp = sub.add_parser("acquire", help="queue for a runtime; prints session name and lease")
     common_acquire(sp)
@@ -1122,7 +1163,9 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--lease")
     sp.add_argument("-s", "--session")
     sp.add_argument("--stop", action="store_true", help="ask to stop the runtime; the guard refuses while work is active or queued, inside the hold window, or for a G4")
-    sp.add_argument("--user-confirmed", action="store_true", help="Elhaam explicitly confirmed this release in the conversation (required for G4)")
+    sp.add_argument("--user-confirmed", action="store_true", help="Elhaam explicitly confirmed this release in the conversation (required for G4 and for another owner's lease)")
+    sp.add_argument("--owner", help="your thread or job id, if the environment does not set one")
+    sp.add_argument("--all", action="store_true", help="always refused: there is no bulk release")
     sp.set_defaults(fn=cmd_release)
 
     sp = sub.add_parser("renew", help="mark a lease as still in use")

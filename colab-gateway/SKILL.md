@@ -28,6 +28,8 @@ colab-gate release --lease L8                                     # never `colab
 
 `release` returns the runtime to the pool. It never stops the VM.
 
+Each lease belongs to the thread or job that acquired it: `--owner`, else `$COLAB_GATE_OWNER`, `$T3CODE_THREAD_ID` (set in every T3 Code agent shell), `$CODEX_THREAD_ID` or `$CLAUDE_CODE_SESSION_ID`. `status` shows the owner. Release and stop are refused with exit 3 for a lease you don't own, unless Elhaam explicitly tells you to take it (`--user-confirmed`). `release --all` is always refused. Leases from before ownership existed have no owner and can still be returned.
+
 - `acquire` blocks up to `--timeout` seconds (default 540, under agent tool limits) and then exits 75 with the ticket. Call again with `--ticket` within 15 minutes or the ticket expires. `--timeout -1` waits forever (scripts).
 - A lease that shows no use for 45 minutes returns to the pool. It stays warm and is not stopped. Use is a recent `colab exec` on the session, or a local process with `-s <session>` on its command line. For long silent work, run `colab-gate renew --lease L8`.
 - Work in a job directory such as `/content/jobs/<lease>`. A warm runtime still has the previous job's files.
@@ -83,4 +85,4 @@ On exit 3, do not retry or work around it. Relay the refusal text to Elhaam: it 
 
 Edit `~/.config/colab-gate/config.json` to override defaults. `colab-gate config` prints the effective values: `cu_floor`, `gpu_order`, `max_gpus`, `warm_hold`, `hold_window`, `idle_grace_in_window_minutes`, `idle_grace_minutes`, `confirm_release`, `render_patterns`, `keepalive_minutes`, `lease_idle_minutes`, backoffs and the poll interval. State and logs live in `~/.local/state/colab-gate/` (`events.jsonl`, rotated at 5 MB, 5 files kept).
 
-Install: link `scripts/colab-gate` to `~/.local/bin/colab-gate` and `scripts/colab-guard` to both `~/.local/bin/colab` and `~/.local/share/uv/tools/google-colab-cli/bin/colab` (re-link both after `uv tool upgrade google-colab-cli`; check with `readlink`), and link `systemd/colab-gate-tick.{service,timer}` into `~/.config/systemd/user/`, then `systemctl --user enable --now colab-gate-tick.timer`. Tests: `python3 -m unittest discover -s colab-gateway/tests` (fake `colab`, no account calls).
+Install with `safe-install --link` (agent-guardrails skill), never plain `mv`: link `scripts/colab-gate` to `~/.local/bin/colab-gate` and `scripts/colab-guard` to both `~/.local/bin/colab` and `~/.local/share/uv/tools/google-colab-cli/bin/colab` (re-link both after `uv tool upgrade google-colab-cli`; check with `readlink`), and link `systemd/colab-gate-tick.{service,timer}` into `~/.config/systemd/user/`, then `systemctl --user enable --now colab-gate-tick.timer`. Tests: `python3 -m unittest discover -s colab-gateway/tests` (fake `colab`, no account calls).
