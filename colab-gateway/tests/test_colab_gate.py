@@ -408,6 +408,37 @@ class GateTest(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)["accel"], "L4")
         self.assertIn("swap_regrab", [n["event"] for n in self.notices()])
 
+    def test_learns_gpu_cap_from_grants_and_412s_and_keeps_probing(self) -> None:
+        self.set_world(gpu_cap=2)
+        a = json.loads(self.gate("acquire", "--job", "a", "--gpu-order", "L4", "--timeout", "10", "--json").stdout)
+        b = json.loads(self.gate("acquire", "--job", "b", "--gpu-order", "L4", "--timeout", "10", "--json").stdout)
+        self.assertEqual((a["status"], b["status"]), ("leased", "leased"))
+        c = json.loads(self.gate("acquire", "--job", "c", "--gpu-order", "L4", "--timeout", "0", "--json").stdout)
+        self.assertEqual(c["status"], "queued")
+        cap = self.status()["cap"]
+        self.assertEqual(cap["max_held"], 2)
+        self.assertEqual(cap["refused_live"], 2)
+        log = self.gate("log", "-n", "100").stdout
+        self.assertIn("cap_learned", log)
+        self.assertIn("cap_refused_at", log)
+        self.assertIn("GPU cap learned: held up to 2", self.gate("status").stdout)
+        # Colab raises the cap: the queued ticket keeps probing (tick, no caller) and gets a third GPU.
+        self.set_world(gpu_cap=3)
+        time.sleep(2.5)  # past the jittered test backoff (1-2 s +/- 20%)
+        self.gate("tick", "--quiet")
+        self.assertEqual(len([x for x in self.w()["assignments"] if x["accel"] == "L4"]), 3)
+        self.assertEqual(self.status()["cap"]["max_held"], 3)
+
+    def test_below_cu_floor_gathers_no_extra_gpu(self) -> None:
+        self.set_world(gpu_cap=5)
+        a = json.loads(self.gate("acquire", "--job", "a", "--gpu-order", "L4", "--timeout", "10", "--json").stdout)
+        self.assertEqual(a["status"], "leased")
+        self.set_world(balance=400.0)
+        self.gate("tick", "--force", "--quiet")
+        b = json.loads(self.gate("acquire", "--job", "b", "--gpu-order", "L4", "--timeout", "1", "--json").stdout)
+        self.assertEqual(b["status"], "queued")
+        self.assertEqual(len(self.w()["assignments"]), 1)
+
     def test_cu_floor_flag_file_for_the_manager(self) -> None:
         self.set_world(balance=499.0)
         self.gate("tick", "--force", "--quiet")
