@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep T3 VE (video-editing) threads in the VE group and snoozed (t3-ve-autosnooze)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I %h/.agents/skills/manager-guide/scripts/t3-ve-autosnooze run
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=20%
+MemoryMax=128M
+TimeoutStartSec=5min

@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+"""Keep every VE (video-editing) thread in the VE group and snoozed forever.
+
+Reads T3's state database read-only, decides which threads need a change, and
+makes each change through T3's own MCP tools (t3_thread_group,
+t3_thread_organize) with a short-lived MCP token minted by the bundled `t3`
+CLI. It never writes the database and never settles, renames or messages a
+thread.
+
+Usage:
+  t3-ve-autosnooze run [--dry-run] [--json]   one pass (the timer runs this)
+  t3-ve-autosnooze plan [--json]              same as run --dry-run
+  t3-ve-autosnooze status                     paused?, last run, recent actions
+  t3-ve-autosnooze log [N]                    last N log events (default 40)
+  t3-ve-autosnooze pause | resume             stop or restart acting
+  t3-ve-autosnooze connect                    one-time OAuth approval (prints a URL to
+                                              open in T3's sidebar browser; pick Full access)
+  t3-ve-autosnooze auth                       show whether the stored approval is valid
+
+Auth: T3 refuses group/snooze on full-access threads (every VE thread) from an
+approval-required caller. `connect` runs T3's own MCP OAuth flow so Elhaam can
+approve this client at Full access; the token is kept at 0600 in the state dir
+and lasts until T3 expires it (then `connect` again). Without a valid approval
+the timer only plans and logs `auth.missing`; it changes nothing.
+
+Exit codes: 0 ok (including paused or T3 not running), 1 a change failed,
+2 usage error.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+VERSION = "1"
+HOME = Path.home()
+T3_HOME = Path(os.environ.get("T3CODE_HOME", HOME / ".t3"))
+STATE_DB = T3_HOME / "userdata" / "statev2.sqlite"
+RUNTIME_JSON = T3_HOME / "userdata" / "server-runtime.json"
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local" / "state")) / "t3-ve-autosnooze"
+LOG_FILE = STATE_DIR / "events.jsonl"
+PAUSE_FILE = STATE_DIR / "paused"
+TOKEN_FILE = STATE_DIR / "mcp-oauth.json"  # 0600, never logged
+BACKOFF_FILE = STATE_DIR / "backoff.json"
+BACKOFF_S = 3600
+QUIET_FILE = STATE_DIR / "quiet.json"
+LOG_MAX_BYTES = 1_000_000  # rotate at 1 MB, keep 3 old files (~4 MB, months of history)
+LOG_KEEP = 3
+
+VE_GROUP = {
+    "id": "ad7a21a2-827a-4e8b-98bd-16328068be3c",
+    "name": "VE",
+    "icon": {"kind": "lucide", "name": "clapperboard", "color": "rose"},
+}
+FOREVER = "9999-12-31T23:59:59.000Z"  # what T3 stores for a snooze with no snoozedUntil
+
+# Case-sensitive: "VE: ...", "VE - ...", "VE – ...", "VE — ...". Never "Verify ...".
+TITLE_RE = re.compile(r"^VE ?(:|-|–|—) ")
+# Threads this tool must never touch, whatever their title or group.
+EXCLUDE_IDS = {
+    "ce29865b-33c0-4a6c-85fa-bf3eea57305d",  # live manager thread (was "VE thread review queue")
+    "52544e7d-3bff-4fd3-8091-f739c0168d33",  # private thread
+}
+EXCLUDE_TITLE_RE = re.compile(r"^Manager\b")
+# Threads delegated from one of these source threads (the editor's VE
+# workflow) are VE even before their first turn gives them a real title. Add
+# a source here only when everything it launches is video editing.
+VE_SOURCE_IDS = {"68a9967d-485b-43a4-9aa8-a54d0279c028"}  # editor's "Progress Tracker"
+
+BATCH_SIZE = 20
+BATCH_PAUSE_S = 5.0
+MAX_ACTIONS_PER_RUN = 60
+RUN_ID = uuid.uuid4().hex[:12]
+
+
+# ---------- logging ----------
+
+def log(event: str, level: str = "info", **fields) -> None:
+    record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "level": level, "event": event,
+              "run": RUN_ID, "v": VERSION, **fields}
+    line = json.dumps(record, ensure_ascii=False)
+    if level in ("warn", "error") or os.environ.get("T3_VE_AUTOSNOOZE_VERBOSE"):
+        print(line, file=sys.stderr)
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        if LOG_FILE.exists() and LOG_FILE.stat().st_size > LOG_MAX_BYTES:
+            for i in range(LOG_KEEP, 0, -1):
+                src = LOG_FILE.with_suffix(f".jsonl.{i - 1}") if i > 1 else LOG_FILE
+                if src.exists():
+                    src.replace(LOG_FILE.with_suffix(f".jsonl.{i}"))
+        with LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError as exc:  # logging must never break the run
+        print(json.dumps({"event": "log.write_failed", "error": str(exc)}), file=sys.stderr)
+
+
+# ---------- read state (read-only) ----------
+
+def read_threads() -> list[dict]:
+    uri = f"file:{STATE_DB}?mode=ro"
+    con = sqlite3.connect(uri, uri=True, timeout=5)
+    try:
+        con.execute("PRAGMA query_only = ON")
+        rows = con.execute(
+            """
+            SELECT thread_id, title,
+                   json_extract(payload_json, '$.group'),
+                   json_extract(payload_json, '$.snoozedUntil'),
+                   json_extract(payload_json, '$.settledAt'),
+                   json_extract(payload_json, '$.delegatedFrom.threadId'),
+                   json_extract(payload_json, '$.lineage.relationshipToParent'),
+                   json_extract(payload_json, '$.lineage.sideChat'),
+                   json_extract(payload_json, '$.lineage.workflowStep')
+            FROM orchestration_v2_projection_threads
+            WHERE deleted_at IS NULL AND archived_at IS NULL
+            """
+        ).fetchall()
+    finally:
+        con.close()
+    out = []
+    for tid, title, group, snoozed, settled, source, rel, side, step in rows:
+        if rel == "subagent" or side == 1 or step == 1:
+            continue  # not sidebar threads
+        out.append({"threadId": tid, "title": title or "", "group": json.loads(group) if group else None,
+                    "snoozedUntil": snoozed, "settledAt": settled, "source": source})
+    return out
+
+
+def is_placeholder(title: str) -> bool:
+    return title.strip() in ("", "New thread", "Untitled")
+
+
+def ve_sources(threads: list[dict]) -> set[str]:
+    return set(VE_SOURCE_IDS)
+
+
+def match_reason(t: dict, sources: set[str]) -> str | None:
+    if t["threadId"] in EXCLUDE_IDS or EXCLUDE_TITLE_RE.match(t["title"]):
+        return None
+    if TITLE_RE.match(t["title"]):
+        return "title"
+    if t["group"] and t["group"].get("id") == VE_GROUP["id"]:
+        return "group"
+    if t["source"] in sources and (is_placeholder(t["title"]) or TITLE_RE.match(t["title"])):
+        return "source"
+    return None
+
+
+def plan(threads: list[dict]) -> list[dict]:
+    sources = ve_sources(threads)
+    todo = []
+    for t in threads:
+        reason = match_reason(t, sources)
+        if not reason:
+            continue
+        steps = []
+        group = t["group"]
+        if group != VE_GROUP:
+            if group is not None:
+                steps.append({"tool": "t3_thread_group", "args": {"action": "ungroup", "threadId": t["threadId"]}})
+            steps.append({"tool": "t3_thread_group",
+                          "args": {"action": "group", "threadId": t["threadId"], "group": VE_GROUP}})
+        if t["snoozedUntil"] != FOREVER:
+            steps.append({"tool": "t3_thread_organize", "args": {"action": "snooze", "threadId": t["threadId"]}})
+        if steps:
+            todo.append({"threadId": t["threadId"], "title": t["title"], "reason": reason,
+                         "state": f"{(group or {}).get('id')}|{t['snoozedUntil']}|{t['title']}",
+                         "before": {"groupId": (group or {}).get("id"), "snoozedUntil": t["snoozedUntil"],
+                                    "settled": bool(t["settledAt"])},
+                         "steps": steps})
+    return todo
+
+
+# ---------- T3 MCP client ----------
+
+class T3Error(RuntimeError):
+    pass
+
+
+def server_origin() -> str | None:
+    try:
+        rt = json.loads(RUNTIME_JSON.read_text())
+    except (OSError, ValueError):
+        return None
+    pid = rt.get("pid")
+    if not pid or not Path(f"/proc/{pid}").exists():
+        return None
+    return rt.get("origin")
+
+
+def _read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def _write_json(path: Path, data, mode: int = 0o644) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(data, fh)
+    os.chmod(tmp, mode)
+    tmp.replace(path)
+
+
+def quiet_log(key: str, event: str, every_s: int = 3600, **fields) -> None:
+    """Log a repeating condition at most once per `every_s`."""
+    seen = _read_json(QUIET_FILE, {})
+    if time.time() - seen.get(key, 0) >= every_s:
+        log(event, level=fields.pop("level", "info"), **fields)
+        seen[key] = time.time()
+        _write_json(QUIET_FILE, seen)
+
+
+def stored_token() -> str | None:
+    data = _read_json(TOKEN_FILE, None)
+    if not data or not data.get("access_token"):
+        return None
+    if data.get("expires_at") and data["expires_at"] - 60 < time.time():
+        quiet_log("auth.expired", "auth.expired", every_s=86400, level="warn",
+                  hint="run: t3-ve-autosnooze connect")
+        return None
+    return data["access_token"]
+
+
+def cmd_connect() -> int:
+    """T3's own MCP OAuth flow (DCR + PKCE) with a loopback redirect."""
+    import base64
+    import hashlib
+    import http.server
+    import secrets
+    import socketserver
+    import urllib.parse
+
+    origin = server_origin()
+    if not origin:
+        print("T3 Code is not running.", file=sys.stderr)
+        return 1
+    meta = json.loads(urllib.request.urlopen(f"{origin}/.well-known/oauth-authorization-server", timeout=10).read())
+    result: dict = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            result.update({k: v[0] for k, v in q.items()})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"t3-ve-autosnooze: approval received. You can close this tab.")
+
+        def log_message(self, *args):
+            pass
+
+    with socketserver.TCPServer(("127.0.0.1", 0), Handler) as srv:
+        redirect = f"http://127.0.0.1:{srv.server_address[1]}/callback"
+        reg = urllib.request.Request(meta["registration_endpoint"], method="POST",
+                                     headers={"Content-Type": "application/json"},
+                                     data=json.dumps({"client_name": "t3-ve-autosnooze (VE group watcher)",
+                                                      "redirect_uris": [redirect],
+                                                      "grant_types": ["authorization_code"],
+                                                      "token_endpoint_auth_method": "none"}).encode())
+        client_id = json.loads(urllib.request.urlopen(reg, timeout=10).read())["client_id"]
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        state = secrets.token_urlsafe(16)
+        url = meta["authorization_endpoint"] + "?" + urllib.parse.urlencode({
+            "response_type": "code", "client_id": client_id, "redirect_uri": redirect,
+            "code_challenge": challenge, "code_challenge_method": "S256", "state": state,
+            "scope": "orchestration:read orchestration:operate", "resource": f"{origin}/mcp"})
+        print("Open this in T3's sidebar browser and approve with Full access:\n" + url, flush=True)
+        log("auth.connect_started", client_id=client_id)
+        srv.timeout = 600
+        srv.handle_request()
+    if result.get("state") != state or "code" not in result:
+        log("auth.connect_failed", level="error", error=result.get("error", "no code"))
+        print(f"approval failed: {result.get('error_description') or result.get('error') or 'no code'}", file=sys.stderr)
+        return 1
+    tok = urllib.request.Request(meta["token_endpoint"], method="POST",
+                                 headers={"Content-Type": "application/x-www-form-urlencoded"},
+                                 data=urllib.parse.urlencode({
+                                     "grant_type": "authorization_code", "code": result["code"],
+                                     "redirect_uri": redirect, "client_id": client_id,
+                                     "code_verifier": verifier, "resource": f"{origin}/mcp"}).encode())
+    data = json.loads(urllib.request.urlopen(tok, timeout=10).read())
+    expires = time.time() + data["expires_in"] if data.get("expires_in") else None
+    _write_json(TOKEN_FILE, {"access_token": data["access_token"], "expires_at": expires,
+                             "client_id": client_id, "origin": origin}, mode=0o600)
+    log("auth.connected", client_id=client_id, expires_at=expires)
+    print("connected" + (f"; expires {time.strftime('%Y-%m-%d', time.localtime(expires))}" if expires else ""))
+    return 0
+
+
+def cmd_auth() -> int:
+    data = _read_json(TOKEN_FILE, None)
+    if not data:
+        print("no stored approval: run `t3-ve-autosnooze connect`")
+        return 1
+    exp = data.get("expires_at")
+    valid = not exp or exp - 60 > time.time()
+    print(f"approval: {'valid' if valid else 'EXPIRED'}"
+          + (f", expires {time.strftime('%Y-%m-%d %H:%M', time.localtime(exp))}" if exp else ""))
+    return 0 if valid else 1
+
+
+class Mcp:
+    def __init__(self, origin: str, token: str):
+        self.url = origin.rstrip("/") + "/mcp"
+        self.headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream"}
+        self.next_id = 1
+
+    def _post(self, body: dict) -> dict | None:
+        req = urllib.request.Request(self.url, data=json.dumps(body).encode(), headers=self.headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                sid = resp.headers.get("mcp-session-id")
+                if sid:
+                    self.headers["Mcp-Session-Id"] = sid
+                raw = resp.read().decode()
+        except urllib.error.HTTPError as exc:
+            raise T3Error(f"MCP HTTP {exc.code}: {exc.read().decode()[:300]}") from exc
+        if not raw.strip():
+            return None
+        if raw.lstrip().startswith("{"):
+            return json.loads(raw)
+        data = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")]
+        return json.loads(data[-1]) if data else None
+
+    def initialize(self) -> None:
+        self._post({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                    "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                               "clientInfo": {"name": "t3-ve-autosnooze", "version": VERSION}}})
+        self.headers["MCP-Protocol-Version"] = "2025-06-18"
+        self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def call(self, tool: str, args: dict) -> dict:
+        self.next_id += 1
+        resp = self._post({"jsonrpc": "2.0", "id": self.next_id, "method": "tools/call",
+                           "params": {"name": tool, "arguments": args}})
+        if resp is None:
+            raise T3Error(f"{tool}: empty response")
+        if "error" in resp:
+            raise T3Error(f"{tool}: {json.dumps(resp['error'])[:300]}")
+        result = resp.get("result", {})
+        if result.get("isError"):
+            text = " ".join(c.get("text", "") for c in result.get("content", []))
+            raise T3Error(f"{tool}: {text[:300]}")
+        return result
+
+
+# ---------- commands ----------
+
+def cmd_run(dry_run: bool, as_json: bool) -> int:
+    started = time.monotonic()
+    try:
+        threads = read_threads()
+    except sqlite3.Error as exc:
+        log("state.read_failed", level="error", error=str(exc))
+        return 1
+    todo = plan(threads)
+    if as_json:
+        print(json.dumps(todo, indent=2, ensure_ascii=False))
+    elif dry_run or not todo:
+        for item in todo:
+            print(f"would fix [{item['reason']}] {item['threadId']}  {item['title']}  "
+                  f"-> {', '.join(s['args']['action'] for s in item['steps'])}")
+        if not todo:
+            print("nothing to do")
+    if dry_run:
+        log("run.dry_run", planned=len(todo), threads=[t["threadId"] for t in todo])
+        return 0
+    if not todo:
+        quiet_log("idle", "run.idle", scanned=len(threads), ms=int((time.monotonic() - started) * 1000))
+        return 0
+    if PAUSE_FILE.exists():
+        quiet_log("paused", "run.paused", planned=len(todo))
+        return 0
+    # Skip threads that failed recently in the same state, so a refused thread
+    # is not retried (and a token minted) every 90 seconds.
+    backoff = {k: v for k, v in _read_json(BACKOFF_FILE, {}).items() if time.time() - v["at"] < BACKOFF_S}
+    held = [t for t in todo if backoff.get(t["threadId"], {}).get("state") == t["state"]]
+    todo = [t for t in todo if t not in held][:MAX_ACTIONS_PER_RUN]
+    if not todo:
+        quiet_log("backoff", "run.backing_off", threads=[t["threadId"] for t in held])
+        return 0
+    origin = server_origin()
+    if not origin:
+        quiet_log("server_down", "run.server_down", level="warn", planned=len(todo))
+        return 0
+    token = stored_token()
+    if not token:
+        quiet_log("auth.missing", "auth.missing", level="warn", planned=len(todo),
+                  threads=[t["threadId"] for t in todo], hint="run: t3-ve-autosnooze connect")
+        return 0
+    failures = 0
+    log("run.start", planned=len(todo), held=len(held), origin=origin)
+    try:
+        mcp = Mcp(origin, token)
+        mcp.initialize()
+        for i, item in enumerate(todo):
+            if i and i % BATCH_SIZE == 0:
+                time.sleep(BATCH_PAUSE_S)  # let the 4.6 GB state DB catch up between batches
+            for step in item["steps"]:
+                try:
+                    mcp.call(step["tool"], step["args"])
+                    log("thread.changed", threadId=item["threadId"], title=item["title"], reason=item["reason"],
+                        action=step["args"]["action"], before=item["before"])
+                    if not as_json:
+                        print(f"{step['args']['action']}: {item['threadId']}  {item['title']}")
+                except T3Error as exc:
+                    failures += 1
+                    backoff[item["threadId"]] = {"at": time.time(), "state": item["state"]}
+                    log("thread.change_failed", level="error", threadId=item["threadId"],
+                        action=step["args"]["action"], error=str(exc))
+                    break  # skip this thread's remaining steps
+    except (T3Error, OSError, ValueError) as exc:
+        failures += 1
+        for item in todo:
+            backoff.setdefault(item["threadId"], {"at": time.time(), "state": item["state"]})
+        log("run.failed", level="error", error=str(exc))
+    finally:
+        _write_json(BACKOFF_FILE, backoff)
+    time.sleep(1)  # then verify from the database that the changes landed
+    left = {t["threadId"] for t in plan(read_threads())}
+    unverified = [t["threadId"] for t in todo if t["threadId"] in left]
+    log("run.done", level="error" if (failures or unverified) else "info", changed=len(todo) - len(unverified),
+        failures=failures, unverified=unverified, ms=int((time.monotonic() - started) * 1000))
+    return 1 if failures or unverified else 0
+
+
+def cmd_status() -> int:
+    print(f"paused: {'yes' if PAUSE_FILE.exists() else 'no'}  (pause file: {PAUSE_FILE})")
+    timer = subprocess.run(["systemctl", "--user", "is-active", "t3-ve-autosnooze.timer"],
+                           capture_output=True, text=True)
+    print(f"timer: {timer.stdout.strip() or 'unknown'}")
+    print(f"log: {LOG_FILE}")
+    cmd_auth()
+    return cmd_log(10)
+
+
+def cmd_log(n: int) -> int:
+    if not LOG_FILE.exists():
+        print("no events yet")
+        return 0
+    lines = LOG_FILE.read_text(encoding="utf-8").splitlines()[-n:]
+    print("\n".join(lines))
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0 if argv else 2
+    cmd, rest = argv[0], argv[1:]
+    as_json = "--json" in rest
+    if cmd == "run":
+        return cmd_run("--dry-run" in rest, as_json)
+    if cmd == "plan":
+        return cmd_run(True, as_json)
+    if cmd == "status":
+        return cmd_status()
+    if cmd == "connect":
+        return cmd_connect()
+    if cmd == "auth":
+        return cmd_auth()
+    if cmd == "log":
+        return cmd_log(int(rest[0]) if rest else 40)
+    if cmd == "pause":
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        PAUSE_FILE.touch()
+        log("paused")
+        print("paused")
+        return 0
+    if cmd == "resume":
+        PAUSE_FILE.unlink(missing_ok=True)
+        log("resumed")
+        print("resumed")
+        return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
