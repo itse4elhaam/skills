@@ -84,6 +84,12 @@ On exit 3, do not retry or work around it. Relay the refusal text to Elhaam: it 
   - While any job is queued or running, a runtime is never let go.
   - When more than one job is waiting, it tries for another GPU while holding the first.
 - **Idle runtimes:** when nothing is queued or running and no render runs locally, a runtime keeps its keep-alive for a grace period: `idle_grace_in_window_minutes` (60) inside the hold window (`hold_window`, default 12:00–05:00 PKT), `idle_grace_minutes` (20) outside it. Then the pings stop (`keepalive_stopped` event) and Colab's own idle disconnect, about 90 minutes and unpublished, drops the VM. The gateway never explicitly stops a runtime on idle.
+- **Auto-swap** (manager ruling, Dec 19): Colab allows only so many live GPUs per account. An idle L4 or T4 is stopped (`gpu_swap` event) when all of these hold:
+  - no queued or leased job accepts it;
+  - nothing has used it for `swap_min_idle_minutes` (3);
+  - a ready ticket wants a type that isn't live, and Colab is refusing with 412 at the current GPU count.
+  It is never a G4 or a leased runtime. For `swap_regrab_minutes` (20) after a swap, the gateway requests only the wanted type. After that it asks for an L4 again if any queued job accepts one.
+- **Manager notices:** GPU swaps and the CU floor add one JSON line each to `~/.local/state/colab-gate/manager-notices.jsonl`. The manager reads that file.
 - **G4:** never stopped by the gateway. An explicit `release --stop` needs `--user-confirmed`. An idle G4 is dropped by Colab once its pings stop.
 - **Conservative mode** (balance at or below `cu_floor`, default 500 CU): there is no grace. Idle non-G4 runtimes are stopped when no work is active or queued. An idle G4 stops receiving pings and logs `g4_held_below_floor`.
 - **Keep-alive is unverified:** each one is a trivial execution every 20 minutes. Whether that resets Colab's idle timer has not been proven. Colab also ends every VM at its maximum lifetime (24h on Pro+), and the gateway re-allocates on the next job.

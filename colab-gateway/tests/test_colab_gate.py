@@ -339,6 +339,75 @@ class GateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["accel"], "G4")
 
+    def _swap_setup(self, regrab_minutes: float = 20) -> str:
+        cfg = json.loads(self.cfg.read_text())
+        cfg.update(swap_min_idle_minutes=0, swap_regrab_minutes=regrab_minutes)
+        self.cfg.write_text(json.dumps(cfg))
+        self.set_world(gpu_cap=1)
+        got = json.loads(self.gate("acquire", "--job", "short03", "--gpu-order", "L4", "--timeout", "10", "--json").stdout)
+        self.assertEqual(got["accel"], "L4")
+        self.assertEqual(self.gate("release", "--lease", got["lease"]).returncode, 0)  # warm, nobody wants it
+        return got["session"]
+
+    def notices(self) -> list:
+        f = self.tmp / "state" / "manager-notices.jsonl"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    def test_auto_swap_stops_idle_l4_nobody_wants_for_ready_g4_ticket(self) -> None:
+        l4 = self._swap_setup()
+        t31 = json.loads(self.gate("acquire", "--job", "full", "--gpu-order", "G4", "--timeout", "0", "--json").stdout)
+        self.assertEqual(t31["status"], "queued")  # 412: the L4 fills the 1-GPU cap
+        self.gate("tick", "--quiet")
+        names = [a["name"] for a in self.w()["assignments"]]
+        self.assertNotIn(l4, names)
+        self.assertEqual([a["accel"] for a in self.w()["assignments"]], ["G4"])
+        r = self.gate("acquire", "--job", "full", "--ticket", t31["ticket"], "--timeout", "5", "--json")
+        self.assertEqual(json.loads(r.stdout)["accel"], "G4")
+        events = [n["event"] for n in self.notices()]
+        self.assertIn("gpu_swap", events)
+        self.assertIn("swap_completed", events)
+        self.assertIn("gpu_swap", self.gate("log").stdout)
+
+    def test_no_swap_when_a_job_accepts_the_l4_or_ticket_not_ready_or_runtime_is_g4(self) -> None:
+        l4 = self._swap_setup()
+        t31 = json.loads(self.gate("acquire", "--job", "full", "--gpu-order", "G4", "--timeout", "0", "--json").stdout)
+        self.assertEqual(self.gate("ready", "--ticket", t31["ticket"], "--no").returncode, 0)
+        self.gate("tick", "--quiet")
+        self.assertIn(l4, [a["name"] for a in self.w()["assignments"]])  # (c) not ready -> no swap
+        self.gate("ready", "--ticket", t31["ticket"])
+        # (a) a queued job that accepts the L4 takes it instead; nothing is stopped.
+        t28 = json.loads(self.gate("acquire", "--job", "short01", "--gpu-order", "G4,L4", "--timeout", "5", "--json").stdout)
+        self.assertEqual(t28.get("session"), l4)
+        self.gate("tick", "--quiet")
+        self.assertIn(l4, [a["name"] for a in self.w()["assignments"]])  # leased -> never swapped
+        self.assertEqual(self.notices(), [])
+
+    def test_warm_g4_is_never_swapped(self) -> None:
+        cfg = json.loads(self.cfg.read_text())
+        cfg.update(swap_min_idle_minutes=0)
+        self.cfg.write_text(json.dumps(cfg))
+        self.set_world(gpu_cap=1)
+        g4 = json.loads(self.gate("acquire", "--job", "g", "--gpu-order", "G4", "--timeout", "10", "--json").stdout)
+        self.gate("release", "--lease", g4["lease"])
+        self.gate("acquire", "--job", "wants-l4", "--gpu-order", "L4", "--timeout", "0", "--json")
+        self.gate("tick", "--quiet")
+        self.assertIn(g4["session"], [a["name"] for a in self.w()["assignments"]])
+
+    def test_after_swap_no_l4_until_window_then_regrab(self) -> None:
+        self._swap_setup(regrab_minutes=0.05)  # 3 s window
+        self.set_world(unavailable=["G4"])  # the wanted G4 never comes
+        self.gate("acquire", "--job", "full", "--gpu-order", "G4", "--timeout", "0", "--json")
+        self.gate("tick", "--quiet")
+        self.assertEqual(self.w()["assignments"], [])
+        t28 = json.loads(self.gate("acquire", "--job", "short01", "--gpu-order", "G4,L4", "--timeout", "1", "--json").stdout)
+        self.assertEqual(t28["status"], "queued")  # inside the window: no L4 request
+        self.assertFalse([a for a in self.w()["assignments"] if a["accel"] == "L4"])
+        time.sleep(3.5)
+        self.gate("tick", "--quiet")
+        r = self.gate("acquire", "--job", "short01", "--ticket", t28["ticket"], "--timeout", "10", "--json")
+        self.assertEqual(json.loads(r.stdout)["accel"], "L4")
+        self.assertIn("swap_regrab", [n["event"] for n in self.notices()])
+
     def test_cu_floor_flag_file_for_the_manager(self) -> None:
         self.set_world(balance=499.0)
         self.gate("tick", "--force", "--quiet")
