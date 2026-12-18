@@ -115,25 +115,26 @@ Offload Chromium and `ffmpeg` rendering to a Google Colab GPU whenever `~/.local
 
 #### Preferred path: Google Colab GPU offload
 
-1. Start or reuse a Colab GPU session on `L4`, `G4`, or `T4`:
+1. Get a GPU runtime through the [colab-gateway](../colab-gateway/SKILL.md) (never `colab new` directly). It queues behind other jobs and reuses a warm runtime when one is free:
    ```bash
-   ~/.local/bin/colab new --gpu L4 -s explainer-render
+   colab-gate acquire --job explainer-render --gpu-order L4,G4,T4 --json   # -> session S, lease L
    ```
-2. Upload the minimal render bundle consisting of `scene_player.html`, `manifest.json`, `audio/narration_master.m4a`, and `~/.agents/skills/explainer-video/scripts/render_video.mjs` via `colab upload -s explainer-render <local> <remote>`, or as a tarball extracted on the VM.
+   Exit 75 means you are queued: rerun with `--ticket <T>` to keep your place.
+2. Upload the minimal render bundle consisting of `scene_player.html`, `manifest.json`, `audio/narration_master.m4a`, and `~/.agents/skills/explainer-video/scripts/render_video.mjs` via `colab upload -s "$S" <local> <remote>`, or as a tarball extracted on the VM.
 3. Run the render on the Colab GPU with `--gpu`, which probes `h264_nvenc` and falls back to `libx264` if unavailable:
    ```bash
-   ~/.local/bin/colab exec -s explainer-render --timeout 0 \
+   ~/.local/bin/colab exec -s "$S" --timeout 0 \
      '!node /content/render_video.mjs --work-dir /content/work --out /content/out.mp4 --gpu'
    ```
-4. Download the verified MP4 and release the VM:
+4. Download the verified MP4 and hand the runtime back (the gateway keeps it warm for the next job; never `colab stop`):
    ```bash
-   ~/.local/bin/colab download -s explainer-render /content/out.mp4 <output.mp4>
-   ~/.local/bin/colab stop -s explainer-render
+   ~/.local/bin/colab download -s "$S" /content/out.mp4 <output.mp4>
+   colab-gate release --lease "$L"
    ```
 
 #### Local fallback
 
-When Colab is unavailable or offline, run through `capped.sh` and stage working files in RAM at `/dev/shm` so the NVMe SSD stays protected by the 35 GiB free-space floor, cgroup v2 I/O throttling, and CPU, RAM, and thermal caps:
+When `colab-gate estimate` says local is faster, or Colab is offline, run through `capped.sh` and stage working files in RAM at `/dev/shm` so the NVMe SSD stays protected by the 35 GiB free-space floor, cgroup v2 I/O throttling, and CPU, RAM, and thermal caps:
 
 ```bash
 ~/.agents/skills/laptop-compute-caps/scripts/capped.sh -- \

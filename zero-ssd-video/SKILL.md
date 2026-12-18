@@ -11,7 +11,7 @@ Keep multi-GB video writes off the laptop NVMe SSD. Run heavy video compute in G
 
 | Workload | Compute | Storage / staging | Laptop NVMe writes |
 | --- | --- | --- | --- |
-| 4K renders, Remotion builds, long `ffmpeg` encodes/concats, proxy generation, batch transcodes | Google Colab (`~/.local/bin/colab`, `L4`/`G4` GPU) | Direct Colab <-> Google Drive (`gdrive:`) | `0 B` |
+| 4K renders, Remotion builds, long `ffmpeg` encodes/concats, proxy generation, batch transcodes | Google Colab via [`colab-gate`](../colab-gateway/SKILL.md) (`L4`/`G4` GPU) | Direct Colab <-> Google Drive (`gdrive:`) | `0 B` |
 | Raw footage, project inputs, finished exports, `vstore` archives | None (cloud store) | Google Drive (`gdrive:` / `content:`, 2 TB now, 20 TB mount ahead) | `0 B` |
 | Quick local trim, short preview, small mux, `ffprobe` | Laptop via `capped.sh` (if CPU-heavy) | `/dev/shm/<job-name>` (`tmpfs` in RAM) -> `rclone copyto` to Drive | `0 B` |
 
@@ -29,7 +29,7 @@ Keep all raw footage, project inputs, and finished exports on Google Drive (`gdr
 
 Run heavy renders, `ffmpeg` encoding and concatenation, Remotion video generation, and large Drive uploads inside Google Colab so zero 4K video bytes touch the laptop SSD.
 
-1. Launch or attach a Colab runtime (`~/.local/bin/colab`, `L4` or `G4` GPU when GPU-accelerated) with Google Drive access.
+1. Get a Colab runtime through [`colab-gate`](../colab-gateway/SKILL.md) (`colab-gate acquire --job <name> --gpu-order G4,L4`, or `--cpu`), never `colab new` directly, and release it with `colab-gate release` when done.
 2. Pull inputs from `gdrive:` inside Colab, render on Colab's ephemeral storage, and push finished exports straight to `gdrive:`.
 3. Verify the uploaded export from the laptop with `rclone lsl "gdrive:<dest>"` or `rclone md5sum` instead of downloading multi-GB exports back to local disk.
 
