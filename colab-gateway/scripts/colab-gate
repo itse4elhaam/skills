@@ -985,6 +985,7 @@ def cmd_release(a: argparse.Namespace) -> int:
                    f"{lid} --delivered. No release, swap or hand-off before that.")
             return EXIT_REFUSED
         if lid and st["leases"][lid].get("pinned"):
+            st.get("pin_jobs", {}).pop(st["leases"][lid]["job"], None)
             log("lease_unpinned", "warn", lease=lid, job=st["leases"][lid]["job"], reason="owner confirmed delivery")
         session = st["leases"][lid]["session"] if lid else a.session
         if session and session in st["runtimes"] and not lid and any(
@@ -1139,6 +1140,9 @@ def cmd_tick(a: argparse.Namespace) -> int:
                 st["leases"].pop(lid)
                 log("lease_dropped", "warn", lease=lid, session=l["session"], reason="runtime gone")
                 continue
+            if not l.get("pinned") and l["job"] in st.get("pin_jobs", {}):
+                l["pinned"] = st["pin_jobs"][l["job"]]
+                log("lease_pinned", "warn", lease=lid, session=l["session"], job=l["job"], reason=l["pinned"], via="tick")
             if l.get("pinned"):
                 rt_p = st["runtimes"].get(l["session"])
                 if rt_p and now() - rt_p.get("last_keepalive", 0) > CFG["keepalive_minutes"] * 60:
@@ -1462,6 +1466,7 @@ def cmd_pin(a: argparse.Namespace) -> int:
                 eprint(f"[colab-gate] ticket {a.ticket} not found")
                 return EXIT_USAGE
             t["pinned"] = a.reason
+            st.setdefault("pin_jobs", {})[t["job"]] = a.reason  # tick re-pins a lease an older gateway process creates
         else:
             l = st["leases"].get(a.lease or "")
             if l is None:
