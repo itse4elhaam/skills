@@ -21,6 +21,8 @@ Everything else is work for a delegate: research, edits, fixes, triage passes, a
 
 Each brief names the goal, the context from the manager thread, this skill and `PREFERENCES.md` for thread work, and the report format below. When Elhaam asks about work that is underway, forward the question to the delegate running it and relay its answer.
 
+The manager tracks every dispatched item and every ask from Elhaam in `~/workspace/home/manager/TASKS.md`, its running task list. The Home `AGENTS.md` says how to keep it.
+
 **If you are a delegate**, the rest of this skill is your instructions. Carry out the pass, check the result, and report back to the manager in the three buckets below.
 
 ## Attention
