@@ -1,6 +1,6 @@
 ---
 name: longread
-description: "Longread: write a long-form article as a Postplan page in Elhaam's reading style, with dotted terms that define themselves on hover, inline SVG charts, deep dives, watch cards and a your-call answers box. Use when asked for a Postplan or page to read, an article, dossier or deep dive, or to turn research into a readable page."
+description: "Longread: write a long-form article as a Postplan page in Elhaam's house reading style. Use when asked for a postplan or page to read, an article or write-up \"the way I like it\", or to turn research into a page to read."
 ---
 
 # Longread
@@ -20,7 +20,7 @@ Other skills own the rest. Follow each at its step:
 - `~/.agents/skills/neon-review/SKILL.md`, the gate before the page leaves the machine.
 - `postplan-html-default` for checking, uploading and updating on Postplan.
 
-The CLI is `scripts/longread` (Node, global `playwright`, headless Chrome). `scripts/longread --help` lists its commands.
+The CLI is `~/.agents/skills/longread/scripts/longread`, written `longread` below (Node, global `playwright`, headless Chrome). `longread --help` lists its commands.
 
 ## 1. Ground the story
 
@@ -41,7 +41,7 @@ Done when every chapter has a claim, a source and a component.
 
 ## 3. Build
 
-Run `scripts/longread new <page.html> --title "…"` where the work lives. In the research repo that is `<topic>/notes/<slug>.html`, linked from the topic README. Fill every double-brace placeholder, delete the example blocks you don't use, and follow REFERENCE.md for charts and wiring.
+Run `longread new <page.html> --title "…"` where the work lives. In the research repo that is `<topic>/notes/<slug>.html`, linked from the topic README. Fill every double-brace placeholder, delete the example blocks you don't use, and follow REFERENCE.md for charts and wiring.
 
 House voice:
 
@@ -52,7 +52,7 @@ House voice:
 
 ## 4. Verify
 
-- Run `scripts/longread check <page.html>` until it prints READY. It covers script errors, sideways scroll, text under 11px (including text inside scaled charts), chart label overlaps, undefined terms, broken anchors, Postplan-blocked features, and whether terms, the explorer, the theme and saved answers work.
+- Run `longread check <page.html>` until it prints READY. It covers script errors, sideways scroll, text under 11px (including text inside scaled charts), chart label overlaps, undefined terms, broken anchors, Postplan-blocked features, and whether terms, the explorer, the theme and saved answers work.
 - Run impeccable `first-viewport <file-url> --thesis '#heroChart' --action 'a.btn-primary'`, adding `--figures-supplied` when the numbers come from sources, and `detect`. The Inter finding is the pinned kit; leave it.
 - Look at the page at 390 and 1440 wide, in light and dark.
 - Hand the page to a fresh agent for impeccable's finish review.
@@ -61,4 +61,4 @@ Done when check prints READY, first-viewport passes, and every material finish-r
 
 ## 5. Review and publish
 
-`scripts/longread extract <page.html>` prints the reading-order text for the Neon review. Run the review, then publish through `postplan-html-default`. Any edit after Neon passes means `check` and Neon again.
+`longread extract <page.html>` prints the reading-order text for the Neon review. Run the review, then publish through `postplan-html-default`. Any edit after Neon passes means `check` and Neon again.

@@ -178,7 +178,7 @@ async function cmdCheck(args) {
       await page.waitForTimeout(300);
       if (vp.width === 1440) results.push(...await page.evaluate(domChecks));
       results.push(...(await page.evaluate(layoutChecks, MIN_TEXT_PX)).map(r => ({ ...r, msg: `${tag}: ${r.msg}` })));
-      if (vp.width === 1440) results.push(...await interactions(page, browser, url));
+      results.push(...(await interactions(page, browser, url, vp)).map(r => ({ ...r, msg: `${tag}: ${r.msg}` })));
       if (errs.length) results.push({ level: 'FAIL', msg: `${tag}: script errors: ${[...new Set(errs)].slice(0, 4).join(' | ')}` });
       else results.push({ level: 'ok', msg: `${tag}: no script errors, no sideways scroll` });
       await page.close();
@@ -193,7 +193,7 @@ async function cmdCheck(args) {
   process.exit(fails ? 1 : 0);
 }
 
-async function interactions(page, browser, url) {
+async function interactions(page, browser, url, vp) {
   const res = [];
   const add = (level, msg) => res.push({ level, msg });
   await page.evaluate(() => { document.documentElement.style.scrollBehavior = 'auto'; });
@@ -236,7 +236,7 @@ async function interactions(page, browser, url) {
     const jump = page.locator('a[data-jump]').first();
     if (await jump.count()) await jump.click();
     const hashAfter = await page.evaluate(() => location.hash);
-    const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const p2 = await browser.newPage({ viewport: vp });
     await p2.goto(url + hash);
     const restored = await p2.evaluate(() => ({
       seg: !!document.querySelector('.thesis-item [aria-pressed="true"]') || !document.querySelector('.thesis-item'),
