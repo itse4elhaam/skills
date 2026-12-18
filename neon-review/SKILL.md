@@ -1,19 +1,16 @@
 ---
 name: neon-review
-description: Require a separate Antigravity Neon review for readability and comprehension before publishing any Postplan or delivering prose written or edited by anyone other than Antigravity Neon.
+description: Run a separate Antigravity Neon review for readability and comprehension when Elhaam explicitly asks for one.
 disable-model-invocation: true
 ---
 
 # Neon review
 
-Keep each draft private until a separate, fresh Antigravity Neon review gives it **at least 9.5/10 for readability and at least 9.5/10 for comprehension**. Any edit requires another Neon review.
+When Elhaam asks for a Neon review, keep the draft private until a separate, fresh Antigravity Neon review gives it **at least 9.5/10 for readability and at least 9.5/10 for comprehension**. Any edit to that draft requires another Neon review.
 
 ## What needs review?
 
-- **Every Postplan.** Review every page, including draft uploads, updates, and pages Antigravity Neon wrote. No exemptions apply to Postplan pages.
-- **Other reader-facing prose.** Review documents, messages, posts, copy, requested drafts, and substantive explanations delivered in chat. Skip review only when Antigravity Neon wrote the entire final text. Review mixed or uncertain authorship. A critique alone does not make Neon the author.
-
-Outside Postplan, internal notes, routine progress updates, operational receipts, and the review itself are exempt.
+Review exactly what Elhaam explicitly asks to have reviewed, such as a named page, draft or message. Only Elhaam's ask triggers a review; a skill, a brief or a default never does. Otherwise, publish and deliver without one.
 
 ## Prepare the review
 
@@ -47,7 +44,7 @@ Keep each score pair beside the reviewed digest or exact text in your session no
 
 ## Postplan checks
 
-You can run `postplan check --json` without a path at any time. Passing a `<path>`, with or without `--json`, sends the draft to Postplan, so it is no longer local.
+When a requested review covers a Postplan page, keep this order. You can run `postplan check --json` without a path at any time. Passing a `<path>`, with or without `--json`, sends the draft to Postplan, so it is no longer local.
 
 1. Pass Neon review locally before running `postplan check <path>` or sending a draft to any Postplan upload tool.
 2. If the check requires edits, fix the files locally and return to step 1.
