@@ -1,6 +1,6 @@
 ---
 name: loom-twg
-description: Loom via Atlassian TWG CLI. Use whenever the user mentions Loom, checks if a video is uploaded on Loom, inspects Loom videos, transcripts, comments, spaces, or folders, or uploads or manages Loom recordings.
+description: Loom via Atlassian TWG CLI. Use whenever the user mentions Loom (dictation may mishear it as Lune, Lumen or Loon), searches recordings such as sales calls, checks if a video is uploaded on Loom, inspects Loom videos, transcripts, comments, spaces, or folders, or uploads or manages Loom recordings.
 ---
 
 # Loom via TWG CLI
@@ -21,7 +21,9 @@ On this machine, the verified binary is `/home/elhaam/.local/share/glint/twg` (T
 
 If a command fails with an auth error, run `"$TWG" whoami` or `"$TWG" doctor`. If no session is active, stop and tell the user to authenticate with `"$TWG" consent && "$TWG" login` (or via RecIt's Connect Loom flow). Never accept Atlassian consent or log in on the user's behalf, and never paste raw credentials or tokens into chat or files.
 
-## Checking whether a video is on Loom
+## Finding videos or checking whether one is on Loom
+
+Use these steps both to confirm an upload and to search recordings by topic, such as sales calls. For a topic search, pass the topic as the title text.
 
 1. **You have a Loom URL, ID, or ARI:** run native GraphQL lookup directly:
    ```bash
