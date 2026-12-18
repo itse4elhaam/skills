@@ -222,6 +222,25 @@ class GateTest(unittest.TestCase):
         self.assertIn("[s01]", r.stdout)
         self.assertIn("colab_stop_blocked", self.gate("log").stdout)
 
+    def test_idle_runtime_keeps_pings_while_work_runs_then_stops_pings_never_stops_vm(self) -> None:
+        cfg = json.loads(self.cfg.read_text())
+        cfg.update(idle_grace_minutes=0, idle_grace_in_window_minutes=0, keepalive_minutes=0)
+        self.cfg.write_text(json.dumps(cfg))
+        a = json.loads(self.gate("acquire", "--job", "a", "--gpu-order", "G4", "--timeout", "15", "--json").stdout)
+        b = json.loads(self.gate("acquire", "--job", "b", "--gpu-order", "L4", "--timeout", "15", "--json").stdout)
+        self.gate("release", "--lease", a["lease"])
+        self.gate("tick")
+        execs = [c for c in self.w()["calls"] if c["args"][0] == "exec"]
+        self.assertTrue(any(a["session"] in c["args"] for c in execs), "warm G4 pinged while job b runs")
+        self.gate("release", "--lease", b["lease"])
+        n = len([c for c in self.w()["calls"] if c["args"][0] == "exec"])
+        self.gate("tick")
+        self.gate("tick")
+        calls = self.w()["calls"]
+        self.assertEqual(len([c for c in calls if c["args"][0] == "exec"]), n, "no pings once idle past grace")
+        self.assertFalse(any(c["args"][0] == "stop" for c in calls), "the gateway never stops a VM on idle")
+        self.assertEqual(self.gate("log", "--grep", "keepalive_stopped").stdout.count("keepalive_stopped"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

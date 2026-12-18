@@ -67,15 +67,20 @@ On exit 3, do not retry or work around it. Relay the refusal text to Elhaam: it 
 
 ## Behaviour
 
-- **Hold window** (`hold_window`, default 13:00–05:00 PKT, which covered 99% of GPU requests in Dec 12–19): every runtime is held. Outside it, the tick may stop a non-G4 runtime that has been idle for `outside_window_idle_minutes` (60), and only when no job is queued or leased and no render runs locally.
-- **G4:** never released automatically, in any mode. Only `release --stop --user-confirmed` stops one.
-- **Aggressive mode** (balance above `cu_floor`, default 500 CU): released runtimes stay warm and go to the next queued job. A timer sends a trivial execution every 20 minutes so Colab's idle reaper does not take them. Colab ends every VM at its maximum lifetime (24h on Pro+). The gateway notices the loss and the next job allocates again.
-- **Conservative mode** (balance at or below `cu_floor`): idle non-G4 runtimes stop even inside the hold window, still never while work is active or queued. A held G4 logs `g4_held_below_floor` hourly until Elhaam decides.
+- **Speed first, without holding blindly:**
+  - With no GPU held, the gateway hunts: one request at a time, short backoffs, trying each type in order.
+  - While GPUs are held, renders queue onto them.
+  - While any job is queued or running, a runtime is never let go.
+  - When more than one job is waiting, it tries for another GPU while holding the first.
+- **Idle runtimes:** when nothing is queued or running and no render runs locally, a runtime keeps its keep-alive for a grace period: `idle_grace_in_window_minutes` (60) inside the hold window (`hold_window`, default 12:00–05:00 PKT), `idle_grace_minutes` (20) outside it. Then the pings stop (`keepalive_stopped` event) and Colab's own idle disconnect, about 90 minutes and unpublished, drops the VM. The gateway never explicitly stops a runtime on idle.
+- **G4:** never stopped by the gateway. An explicit `release --stop` needs `--user-confirmed`. An idle G4 is dropped by Colab once its pings stop.
+- **Conservative mode** (balance at or below `cu_floor`, default 500 CU): there is no grace. Idle non-G4 runtimes are stopped when no work is active or queued. An idle G4 stops receiving pings and logs `g4_held_below_floor`.
+- **Keep-alive is unverified:** each one is a trivial execution every 20 minutes. Whether that resets Colab's idle timer has not been proven. Colab also ends every VM at its maximum lifetime (24h on Pro+), and the gateway re-allocates on the next job.
 - **Refusals:** HTTP 412 means Colab refused another runtime for the account. The gateway backs off from 60s to 15 min and retries early only when a GPU goes away. HTTP 503 means that GPU type has no capacity, so it backs off that type and tries the next one in your order.
 - **Costs**, measured from this account's ccu-info: L4 2.73 CU/h, G4 12.35, T4 1.32, high-RAM CPU 0.26.
 
 ## Configuration and installation
 
-Edit `~/.config/colab-gate/config.json` to override defaults. `colab-gate config` prints the effective values: `cu_floor`, `gpu_order`, `max_gpus`, `warm_hold`, `hold_window`, `outside_window_idle_minutes`, `confirm_release`, `render_patterns`, `keepalive_minutes`, `lease_idle_minutes`, backoffs and the poll interval. State and logs live in `~/.local/state/colab-gate/` (`events.jsonl`, rotated at 5 MB, 5 files kept).
+Edit `~/.config/colab-gate/config.json` to override defaults. `colab-gate config` prints the effective values: `cu_floor`, `gpu_order`, `max_gpus`, `warm_hold`, `hold_window`, `idle_grace_in_window_minutes`, `idle_grace_minutes`, `confirm_release`, `render_patterns`, `keepalive_minutes`, `lease_idle_minutes`, backoffs and the poll interval. State and logs live in `~/.local/state/colab-gate/` (`events.jsonl`, rotated at 5 MB, 5 files kept).
 
 Install: link `scripts/colab-gate` to `~/.local/bin/colab-gate` and `scripts/colab-guard` to both `~/.local/bin/colab` and `~/.local/share/uv/tools/google-colab-cli/bin/colab` (re-link both after `uv tool upgrade google-colab-cli`; check with `readlink`), and link `systemd/colab-gate-tick.{service,timer}` into `~/.config/systemd/user/`, then `systemctl --user enable --now colab-gate-tick.timer`. Tests: `python3 -m unittest discover -s colab-gateway/tests` (fake `colab`, no account calls).

@@ -62,12 +62,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "max_gpus": 0,
     # Aggressive mode: keep freed runtimes warm for the next job.
     "warm_hold": True,
-    # Local-time window (PKT) when every runtime is held no matter what.
-    # Outside it only non-G4 runtimes may be stopped, and only when idle for
-    # outside_window_idle_minutes with no render work active or queued.
-    # A G4 is never released automatically, inside or outside the window.
-    "hold_window": "13:00-05:00",
-    "outside_window_idle_minutes": 60,
+    # Local-time window (PKT, Elhaam's choice) when explicit stops are refused and
+    # idle runtimes get the longer grace. The gateway never explicitly stops a
+    # runtime on idle (except non-G4 below cu_floor); once no job is queued or
+    # running and the grace has passed, it stops the keep-alive pings and lets
+    # Colab's own idle disconnect (~90 min, unpublished) drop the VM.
+    "hold_window": "12:00-05:00",
+    "idle_grace_in_window_minutes": 60,
+    "idle_grace_minutes": 20,
     # Command-line patterns that mean render work is active on this machine.
     "render_patterns": [
         "vstore\\.py\\s+render", "render[\\w-]*\\.(py|mjs|sh)", "remotion", "\\bffmpeg\\b",
@@ -85,9 +87,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # A runtime granted to a ticket that is not claimed within this long returns to the pool.
     "grant_claim_minutes": 15,
     # Backoff after HTTP 412 (account cap / precondition), seconds.
-    "backoff_412_s": [60, 900],
+    "backoff_412_s": [60, 300],
     # Backoff per accelerator after HTTP 503 (no capacity), seconds.
-    "backoff_503_s": [30, 600],
+    "backoff_503_s": [20, 120],
     # How often a blocking caller re-checks, seconds.
     "poll_s": 15,
     # Cache for `colab sessions` and `colab usage`, seconds.
@@ -926,6 +928,7 @@ def cmd_tick(a: argparse.Namespace) -> int:
             last = max(l["renewed"], l["acquired"], colab_session_activity(l["session"]) or 0)
             if now() - last > idle_lim and not local_process_uses(l["session"]):
                 finish_lease(st, lid, stop=False, reason=f"idle {mins(now() - last)}")
+        activity = render_activity() if st["runtimes"] else None
         for name, rt in list(st["runtimes"].items()):
             if rt["state"] == "granted" and now() - rt.get("granted_at", now()) > CFG["grant_claim_minutes"] * 60:
                 for t in st["tickets"]:
@@ -936,25 +939,28 @@ def cmd_tick(a: argparse.Namespace) -> int:
             if rt["state"] != "warm":
                 continue
             idle = now() - rt.get("last_used", now())
-            may_stop = False
-            if rt["accel"] in CFG["confirm_release"]:
-                if m == "conservative" and now() - st.get("_g4_floor_warned", 0) > 3600:
-                    st["_g4_floor_warned"] = now()
-                    log("g4_held_below_floor", "warn", session=name, balance=st["usage"].get("balance"),
-                        note="G4 is only released when Elhaam confirms: colab-gate release -s NAME --stop --user-confirmed")
-            elif m == "conservative" or (not in_hold_window() and idle > CFG["outside_window_idle_minutes"] * 60):
-                blockers = release_blockers(st, rt, ignore_window=(m == "conservative"))
-                may_stop = not blockers
-                if blockers and now() - rt.get("_held_logged", 0) > 1800:
-                    rt["_held_logged"] = now()
-                    log("auto_release_skipped", session=name, accel=rt["accel"], reasons=blockers)
-            if may_stop:
-                rt["state"] = "stopping"
-                why = (f"conservative mode (balance {st['usage'].get('balance')} <= {CFG['cu_floor']})" if m == "conservative"
-                       else f"outside hold window {CFG['hold_window']}, idle {mins(idle)}, no render work")
-                to_stop.append((name, why))
-            elif now() - rt.get("last_keepalive", 0) > CFG["keepalive_minutes"] * 60:
-                keepalive.append(name)
+            wanted = any(accepts(t, rt) for t in st["tickets"])
+            busy = wanted or bool(st["leases"]) or (activity is not None and bool(activity))
+            if m == "conservative" and rt["accel"] not in CFG["confirm_release"]:
+                blockers = release_blockers(st, rt, ignore_window=True)
+                if not blockers:
+                    rt["state"] = "stopping"
+                    to_stop.append((name, f"conservative mode (balance {st['usage'].get('balance')} <= {CFG['cu_floor']})"))
+                    continue
+            if m == "conservative" and rt["accel"] in CFG["confirm_release"] and now() - st.get("_g4_floor_warned", 0) > 3600:
+                st["_g4_floor_warned"] = now()
+                log("g4_held_below_floor", "warn", session=name, balance=st["usage"].get("balance"),
+                    note="no explicit release without Elhaam; keep-alives stop when idle so Colab drops it")
+            grace = 0 if m == "conservative" else \
+                (CFG["idle_grace_in_window_minutes"] if in_hold_window() else CFG["idle_grace_minutes"]) * 60
+            if busy or idle < grace:
+                rt.pop("pings_stopped", None)
+                if now() - rt.get("last_keepalive", 0) > CFG["keepalive_minutes"] * 60:
+                    keepalive.append(name)
+            elif not rt.get("pings_stopped"):
+                rt["pings_stopped"] = now()
+                log("keepalive_stopped", session=name, accel=rt["accel"], idle=round(idle), grace=round(grace),
+                    note="queue empty and no render work; Colab's idle disconnect will drop it")
         hand_out_warm(st)
     for s, why in to_stop:
         stop_runtime(s, why)
