@@ -157,6 +157,11 @@ class GuardTest(unittest.TestCase):
             self.assertIn("local rendering is off", r.stderr)
             self.assertEqual(self.check("ffmpeg -i a.mov -c copy out.mp4").returncode, 0)
             self.assertEqual(self.check("ffmpeg boom").returncode, 0, "other non-zero exits allow")
+            self.assertEqual(self.check("git commit -m 'block ffmpeg -c:v libx264 locally'").returncode, 0,
+                             "text that only mentions a render is not sent as a command")
+            self.assertEqual(self.check("cat > notes.md <<'EOF'\nffmpeg -c:v libx264 x.mp4\nEOF").returncode, 0)
+            self.assertEqual(self.check("cd /tmp && ffmpeg -i a -c:v libx264 b.mp4").returncode, 2)
+            self.assertEqual(self.check("bash <<EOF\nffmpeg -i a -c:v libx264 b.mp4\nEOF").returncode, 2)
         finally:
             gate.unlink()
         self.assertEqual(self.check("ffmpeg -i a.mov -c:v libx264 out.mp4").returncode, 0, "missing gate allows")

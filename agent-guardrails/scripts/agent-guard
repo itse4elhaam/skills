@@ -534,6 +534,23 @@ def message(cfg: dict, b: Block) -> str:
     return "\n".join(lines)
 
 
+TEXT_COMMANDS = {"git", "gh", "echo", "printf", "cat", "grep", "rg", "ugrep", "sed", "awk", "jq", "tee", "less"}
+
+
+def runnable_text(command: str) -> str:
+    """The parts of a command that run: drop heredoc bodies not fed to a shell, and segments whose
+    command only carries text (commit messages, PR bodies, echo). Quoting is preserved per segment."""
+    try:
+        text, bodies = strip_heredocs(command)
+        segs = segments(lex(text))
+    except ValueError:
+        return command
+    keep = [shlex.join(seg) for seg in segs
+            if not any(base(seg[i]) in TEXT_COMMANDS for i in command_starts(seg)[:1])]
+    keep += [body for line, body in bodies if re.search(r"\b(bash|sh|zsh|dash)\b", line)]
+    return " ; ".join(keep)
+
+
 def delegated(cfg: dict, command: str, cwd: str) -> tuple[str, str] | None:
     """Ask an owning tool to classify the command. Returns (id, its stderr) when it refuses."""
     for d in cfg.get("delegated", []):
@@ -543,8 +560,11 @@ def delegated(cfg: dict, command: str, cwd: str) -> tuple[str, str] | None:
         exe = shutil.which(d["argv"][0])
         if not exe:
             continue
+        runnable = runnable_text(command)
+        if not any(w in runnable.lower() for w in d.get("prefilter", [])):
+            continue
         try:
-            res = subprocess.run([exe, *d["argv"][1:], command], cwd=cwd if os.path.isdir(cwd) else None,
+            res = subprocess.run([exe, *d["argv"][1:], runnable], cwd=cwd if os.path.isdir(cwd) else None,
                                  capture_output=True, text=True, timeout=d.get("timeout_s", 5))
         except (OSError, subprocess.TimeoutExpired) as exc:
             log("delegate_error", rule=d["id"], error=repr(exc))
