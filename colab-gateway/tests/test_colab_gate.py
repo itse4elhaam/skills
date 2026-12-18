@@ -443,7 +443,8 @@ class GateTest(unittest.TestCase):
         self.gate("policy", "local-render=off")
         heavy = ["ffmpeg -y -i a.mov out.mp4", "ffmpeg -ss 3 -i a.mp4 -vf scale=1080:1920 -crf 18 b.mp4",
                  "/usr/bin/ffmpeg -i a.mp4 -c:v h264_nvenc b.mp4", "cd x && ffmpeg -i a.mov -an b.mov",
-                 "node /w/node_modules/@remotion/cli/remotion-cli.js render b C o.mp4"]
+                 "node /w/node_modules/@remotion/cli/remotion-cli.js render b C o.mp4",
+                 "/m/tools/imageio_ffmpeg/binaries/ffmpeg-linux-x86_64-v7.0.2 -i a.mov o.mp4"]
         light = ["ffmpeg -version", "ffmpeg -i a.mp4 -vn -ac 1 a.wav", "ffmpeg -i a.mp4 -c copy b.mp4",
                  "ffmpeg -i a.mp4 -af loudnorm=print_format=json -f null -", "ffmpeg -ss 4 -i a.mp4 -frames:v 1 t.jpg",
                  "ffmpeg -i a.mp4 -f rawvideo -pix_fmt rgb24 -", "ffmpeg -i a.mp4 -i b.wav -map 0:v -map 1:a -c:v copy -c:a aac o.mp4",
@@ -483,6 +484,32 @@ class GateTest(unittest.TestCase):
         self.assertEqual(run(agent, "node", "/w/node_modules/@remotion/cli/remotion-cli.js", "render", "b", "C", "o.mp4").returncode, 3)
         self.assertIn("REAL node", run(agent, "node", "server.js").stdout)
         self.assertIn("local_render_refused", self.gate("log", "-n", "50").stdout)
+
+    def test_pinned_lease_is_never_released_reclaimed_or_handed_off_until_delivered(self) -> None:
+        cfg = json.loads(self.cfg.read_text())
+        cfg.update(lease_idle_minutes=0.01)
+        self.cfg.write_text(json.dumps(cfg))
+        q = json.loads(self.gate("acquire", "--job", "full", "--gpu-order", "G4", "--timeout", "0", "--json").stdout)
+        if q["status"] == "queued":
+            self.assertEqual(self.gate("pin", "--ticket", q["ticket"], "--reason", "Elhaam: do not let go").returncode, 0)
+            got = json.loads(self.gate("acquire", "--job", "full", "--ticket", q["ticket"], "--timeout", "10", "--json").stdout)
+        else:  # granted at once: pin the lease
+            got = q
+            self.assertEqual(self.gate("pin", "--lease", got["lease"], "--reason", "Elhaam: do not let go").returncode, 0)
+        lease, session = got["lease"], got["session"]
+        self.gate("acquire", "--job", "other", "--gpu-order", "G4", "--timeout", "0", "--json")  # someone waiting
+        time.sleep(1.0)
+        self.gate("tick", "--quiet")  # idle past lease_idle_minutes: a normal lease would go back to the pool
+        rt = next(r for r in self.status()["runtimes"] if r["session"] == session)
+        self.assertEqual((rt["state"], rt["lease"]), ("leased", lease))
+        r = self.gate("release", "--lease", lease, "--user-confirmed")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("pinned", r.stderr)
+        self.assertEqual(self.gate("release", "-s", session, "--stop", "--user-confirmed").returncode, 3)
+        self.assertIn(session, [a["name"] for a in self.w()["assignments"]])
+        r = self.gate("release", "--lease", lease, "--delivered")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("lease_unpinned", self.gate("log", "-n", "80").stdout)
 
     def test_cu_floor_flag_file_for_the_manager(self) -> None:
         self.set_world(balance=499.0)
