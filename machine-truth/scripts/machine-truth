@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""machine-truth: ground truth for renders, heavy processes and capped-* scopes.
+
+For each one it reports, from the kernel rather than from guesses:
+  - state: FROZEN (cgroup freezer), STOPPED (SIGSTOP), IDLE (<1% CPU over the last minute) or RUNNING
+  - CPU actually used over the last 1 and 5 minutes, as % of one core (not wall-clock age)
+  - its cgroup slice and scope, and its Colab lease (from colab-gate's state) if any
+
+  machine-truth            table
+  machine-truth --json     machine-readable
+  machine-truth sample     record a CPU sample (the systemd timer runs this every 30 s)
+
+CPU windows come from recorded samples. Without history for a window it measures live for
+--live-seconds and says so: it never reports age as activity. Read-only; standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+VERSION = "machine-truth 1.0.0"
+HOME = Path.home()
+CGROUP = Path(os.environ.get("MACHINE_TRUTH_CGROUP") or "/sys/fs/cgroup")
+PROC = Path(os.environ.get("MACHINE_TRUTH_PROC") or "/proc")
+STATE_DIR = Path(os.environ.get("MACHINE_TRUTH_STATE_DIR") or HOME / ".local/state/machine-truth")
+GATE_STATE = Path(os.environ.get("MACHINE_TRUTH_GATE_STATE") or HOME / ".local/state/colab-gate/state.json")
+RULES = Path(os.environ.get("MACHINE_TRUTH_RULES") or
+             Path(__file__).resolve().parent.parent.parent / "agent-guardrails" / "rules.json")
+CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+UID = os.getuid()
+KEEP_S = 420  # sample history kept
+HEAVY_PCT = 25.0  # a process using this much of a core over 1 min counts as heavy
+DEFAULT_RENDER = [r"vstore\.py\s+render", r"render[\w-]*\.(py|mjs|sh)", r"remotion", r"\bffmpeg\b",
+                  r"proto_fanout\.py", r"colab_batch", r"capped\.sh", r"\bblender\b"]
+
+
+def render_patterns() -> list[re.Pattern]:
+    try:
+        pats = json.loads(RULES.read_text()).get("render_cmdline_patterns") or DEFAULT_RENDER
+    except (OSError, ValueError):
+        pats = DEFAULT_RENDER
+    return [re.compile(p) for p in pats]
+
+
+# --------------------------------------------------------------------------- readers
+
+def read(p: Path) -> str:
+    try:
+        return p.read_text()
+    except OSError:
+        return ""
+
+
+def proc_stat(pid: str) -> tuple[str, int, int] | None:
+    """(state letter, cpu ticks, starttime) from /proc/<pid>/stat."""
+    s = read(PROC / pid / "stat")
+    if not s or ")" not in s:
+        return None
+    f = s[s.rindex(")") + 2:].split()
+    try:
+        return f[0], int(f[11]) + int(f[12]), int(f[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def proc_cmdline(pid: str) -> str:
+    try:
+        return (PROC / pid / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def proc_cgroup(pid: str) -> str:
+    for line in read(PROC / pid / "cgroup").splitlines():
+        if line.startswith("0::"):
+            return line[3:]
+    return ""
+
+
+def proc_env(pid: str) -> dict[str, str]:
+    try:
+        raw = (PROC / pid / "environ").read_bytes()
+    except OSError:
+        return {}
+    out = {}
+    for item in raw.split(b"\0"):
+        k, _, v = item.partition(b"=")
+        if k in (b"COLAB_SESSION", b"COLAB_GATE_LEASE"):
+            out[k.decode()] = v.decode(errors="replace")
+    return out
+
+
+def cg_frozen(cg: str) -> bool:
+    return bool(re.search(r"^frozen 1$", read(CGROUP / cg.lstrip("/") / "cgroup.events"), re.M))
+
+
+def cg_usage_usec(cg: str) -> int | None:
+    m = re.search(r"^usage_usec (\d+)$", read(CGROUP / cg.lstrip("/") / "cpu.stat"), re.M)
+    return int(m.group(1)) if m else None
+
+
+def capped_scopes() -> list[str]:
+    base = CGROUP / f"user.slice/user-{UID}.slice/user@{UID}.service"
+    out = []
+    for p in base.rglob("capped-*"):
+        if p.is_dir() and p.name.endswith((".scope", ".service")):
+            out.append("/" + str(p.relative_to(CGROUP)))
+    return sorted(out)
+
+
+def all_pids() -> list[str]:
+    try:
+        return [d.name for d in PROC.iterdir() if d.name.isdigit()]
+    except OSError:
+        return []
+
+
+# --------------------------------------------------------------------------- samples
+
+def take_sample() -> dict:
+    pids = {}
+    for pid in all_pids():
+        st = proc_stat(pid)
+        if st:
+            pids[pid] = [st[1], st[2]]
+    cgs = {cg: u for cg in capped_scopes() if (u := cg_usage_usec(cg)) is not None}
+    return {"ts": time.time(), "pids": pids, "cgroups": cgs}
+
+
+def load_history() -> list[dict]:
+    try:
+        return json.loads((STATE_DIR / "samples.json").read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def save_history(hist: list[dict]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_DIR / f".samples.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(hist))
+    tmp.replace(STATE_DIR / "samples.json")
+
+
+def record(sample: dict) -> list[dict]:
+    hist = [h for h in load_history() if sample["ts"] - h["ts"] <= KEEP_S] + [sample]
+    try:
+        save_history(hist)
+    except OSError:
+        pass
+    return hist
+
+
+def baseline(hist: list[dict], now: float, window: float) -> dict | None:
+    """The sample closest to `window` seconds ago, if it is at least 60% of the window old."""
+    cands = [h for h in hist[:-1] if now - h["ts"] >= 0.6 * window]
+    if not cands:
+        return None
+    return min(cands, key=lambda h: abs((now - h["ts"]) - window))
+
+
+def pct_pid(cur: dict, base: dict | None, pid: str) -> tuple[float | None, float]:
+    if not base or pid not in base["pids"] or pid not in cur["pids"]:
+        return None, 0
+    t1, s1 = cur["pids"][pid]
+    t0, s0 = base["pids"][pid]
+    if s0 != s1:  # PID reused
+        return None, 0
+    span = cur["ts"] - base["ts"]
+    return round(100 * (t1 - t0) / CLK_TCK / span, 1), span
+
+
+def pct_cg(cur: dict, base: dict | None, cg: str) -> tuple[float | None, float]:
+    if not base or cg not in base["cgroups"] or cg not in cur["cgroups"]:
+        return None, 0
+    span = cur["ts"] - base["ts"]
+    return round(100 * (cur["cgroups"][cg] - base["cgroups"][cg]) / 1e6 / span, 1), span
+
+
+# --------------------------------------------------------------------------- report
+
+def leases_by_key() -> tuple[dict, dict]:
+    """(by session, by pid) from colab-gate's state, read-only."""
+    try:
+        st = json.loads(GATE_STATE.read_text())
+    except (OSError, ValueError):
+        return {}, {}
+    by_s, by_p = {}, {}
+    for lid, l in st.get("leases", {}).items():
+        rt = st.get("runtimes", {}).get(l.get("session"), {})
+        granted = rt.get("accel") or l.get("accel")
+        g = "CPU" if granted == "NONE" else granted
+        job = re.sub(r"[-_.]?\b(g4|l4|t4|a100|h100|cpu)\b", "", l.get("job") or "", flags=re.I).strip("-_.")
+        info = {"lease": lid, "session": l.get("session"), "job": l.get("job"), "granted": g,
+                "requested": l.get("requested"), "label": l.get("label") or f"{job or l.get('job')}@{g}",
+                "owner": l.get("owner")}
+        by_s[l.get("session")] = info
+        if l.get("pid"):
+            by_p[str(l["pid"])] = info
+    return by_s, by_p
+
+
+def lease_for(pid: str, cmd: str, by_s: dict, by_p: dict) -> dict | None:
+    if pid in by_p:
+        return by_p[pid]
+    env = proc_env(pid)
+    if env.get("COLAB_SESSION") in by_s:
+        return by_s[env["COLAB_SESSION"]]
+    m = re.search(r"(?:-s|--session)[ =](\S+)", cmd)
+    if m and m.group(1) in by_s:
+        return by_s[m.group(1)]
+    for s in by_s:
+        if s and s in cmd:
+            return by_s[s]
+    return None
+
+
+def verdict(frozen: bool, letter: str, cpu1: float | None) -> str:
+    if frozen:
+        return "FROZEN"
+    if letter == "T":
+        return "STOPPED"
+    if cpu1 is not None and cpu1 < 1:
+        return "IDLE"
+    if cpu1 is None:
+        return "UNKNOWN"
+    return "RUNNING"
+
+
+def slice_of(cg: str) -> str:
+    parts = [p for p in cg.split("/") if p]
+    sl = [p for p in parts if p.endswith(".slice")]
+    return sl[-1] if sl else (parts[-2] if len(parts) > 1 else cg)
+
+
+def build(live_seconds: float) -> dict:
+    hist = record(take_sample())
+    cur = hist[-1]
+    now = cur["ts"]
+    b1, b5 = baseline(hist, now, 60), baseline(hist, now, 300)
+    live = None
+    if b1 is None and live_seconds > 0:  # no history: measure now instead of guessing
+        time.sleep(live_seconds)
+        hist = record(take_sample())
+        live, cur = cur, hist[-1]
+        now = cur["ts"]
+    pats = render_patterns()
+    by_s, by_p = leases_by_key()
+    scopes = capped_scopes()
+    items: dict[str, dict] = {}
+
+    def window(fn, key):
+        out = {}
+        for name, base in (("cpu_1m", b1 or live), ("cpu_5m", b5)):
+            pct, span = fn(cur, base, key)
+            out[name] = pct
+            out[name + "_window_s"] = round(span) if span else None
+        if b1 is None and live is not None:
+            out["cpu_1m_note"] = f"no 1-min history; measured live over {round(cur['ts'] - live['ts'], 1)} s"
+        return out
+
+    for cg in scopes:
+        name = cg.rsplit("/", 1)[-1]
+        pids = read(CGROUP / cg.lstrip("/") / "cgroup.procs").split()
+        frozen = cg_frozen(cg)
+        w = window(pct_cg, cg)
+        stopped = bool(pids) and all((proc_stat(p) or ("?",))[0] == "T" for p in pids)
+        lease = next((l for p in pids if (l := lease_for(p, proc_cmdline(p), by_s, by_p))), None)
+        items[cg] = {"kind": "scope", "name": name, "slice": slice_of(cg), "cgroup": cg, "pids": pids,
+                     "frozen": frozen, "state": verdict(frozen, "T" if stopped else "R", w["cpu_1m"]),
+                     **w, "lease": lease,
+                     "cmd": proc_cmdline(pids[0])[:160] if pids else ""}
+    in_scope = {p for it in items.values() for p in it["pids"]}
+    for pid in cur["pids"]:
+        if pid in in_scope or int(pid) == os.getpid():
+            continue
+        cmd = proc_cmdline(pid)
+        if not cmd:
+            continue
+        is_render = any(rx.search(cmd) for rx in pats)
+        w = window(pct_pid, pid)
+        heavy = (w["cpu_1m"] or 0) >= HEAVY_PCT
+        if not (is_render or heavy):
+            continue
+        st = proc_stat(pid) or ("?", 0, 0)
+        cg = proc_cgroup(pid)
+        frozen = cg_frozen(cg) if cg else False
+        start = st[2] / CLK_TCK
+        try:
+            uptime = float(read(PROC / "uptime").split()[0])
+            age = round(uptime - start)
+        except (IndexError, ValueError):
+            age = None
+        words = cmd.split()
+        script = next((w for w in words[1:4] if w.endswith((".py", ".sh", ".mjs", ".js"))), None)
+        name = words[0].rsplit("/", 1)[-1] + (f" {script.rsplit('/', 1)[-1]}" if script else "")
+        items[pid] = {"kind": "render" if is_render else "heavy", "name": name,
+                      "pid": pid, "slice": slice_of(cg), "cgroup": cg, "frozen": frozen, "proc_state": st[0],
+                      "state": verdict(frozen, st[0], w["cpu_1m"]), **w,
+                      "wall_age_s": age, "lease": lease_for(pid, cmd, by_s, by_p), "cmd": cmd[:160]}
+    return {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "history_s": round(now - hist[0]["ts"]),
+            "items": list(items.values()),
+            "note": "state and CPU come from the cgroup freezer and kernel CPU counters. "
+                    "Wall-clock age is not progress, and ps state 'S' does not mean running."}
+
+
+def fmt_pct(v: float | None) -> str:
+    return "n/a" if v is None else f"{v:.0f}%"
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="machine-truth", description=__doc__.split("\n")[0])
+    p.add_argument("--version", action="version", version=VERSION)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--live-seconds", type=float, default=3.0,
+                   help="seconds to measure when there is no 1-min history (default 3; 0 = never)")
+    p.add_argument("cmd", nargs="?", choices=["sample"], help="record one CPU sample and exit")
+    a = p.parse_args(argv)
+    if a.cmd == "sample":
+        record(take_sample())
+        return 0
+    rep = build(a.live_seconds)
+    if a.json:
+        print(json.dumps(rep, indent=2))
+        return 0
+    print(f"machine-truth {rep['at']}  (sample history {rep['history_s']} s)")
+    notes = {it.get("cpu_1m_note") for it in rep["items"] if it.get("cpu_1m_note")}
+    for n in notes:
+        print(f"cpu 1m: {n}; 5m needs history (enable machine-truth-sample.timer)")
+    if not rep["items"]:
+        print("no capped scopes, render processes or heavy processes")
+    for it in rep["items"]:
+        lease = it.get("lease")
+        ls = f"  lease {lease['lease']} {lease['label']} (granted {lease['granted']})" if lease else ""
+        who = it["name"] if it["kind"] == "scope" else f"{it['name']} pid {it['pid']}"
+        print(f"{it['state']:<8} {it['kind']:<6} {who:<40} cpu 1m {fmt_pct(it['cpu_1m']):>5}  "
+              f"5m {fmt_pct(it['cpu_5m']):>5}  {it['slice']}{ls}")
+    print(rep["note"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

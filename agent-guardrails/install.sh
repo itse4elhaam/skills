@@ -21,14 +21,15 @@ targets = [
     (os.path.expanduser("~/.claude/settings.json"), "Bash|Monitor", "claude", "hooks"),
     (os.path.expanduser("~/.codex/hooks.json"), ".*", "codex", "hooks"),
 ]
-for path, matcher, host, key in targets:
+for (path, matcher, host, key), (event, sub) in [(t, e) for t in targets
+                                                for e in (("PreToolUse", "hook"), ("PostToolUse", "post-hook"))]:
     real = os.path.realpath(path)
     data = json.load(open(real)) if os.path.exists(real) else {}
-    pre = data.setdefault(key, {}).setdefault("PreToolUse", [])
-    cmd = hook["command"].replace("HOST", host)
+    pre = data.setdefault(key, {}).setdefault(event, [])
+    cmd = hook["command"].replace("HOST", host).replace(" hook ", f" {sub} ")
     entry = next((e for e in pre if any(h.get("command") == cmd for h in e.get("hooks", []))), None)
     current = entry is not None and entry.get("matcher") == matcher
-    print(f"{host}: hook {'present' if current else 'stale' if entry else 'missing'} in {path}")
+    print(f"{host} {event}: hook {'present' if current else 'stale' if entry else 'missing'} in {path}")
     if current or check_only:
         continue
     if entry:
@@ -40,14 +41,15 @@ for path, matcher, host, key in targets:
         json.dump(data, fh, indent=2)
         fh.write("\n")
     os.replace(tmp, real)
-    print(f"{host}: hook added")
+    print(f"{host} {event}: hook added")
 PY
-  for f in agent-guard safe-install; do printf '%s -> %s\n' "$bin/$f" "$(readlink -f "$bin/$f" 2>/dev/null || echo missing)"; done
+  for f in agent-guard safe-install evidence; do printf '%s -> %s\n' "$bin/$f" "$(readlink -f "$bin/$f" 2>/dev/null || echo missing)"; done
   printf 'pi extension -> %s\n' "$(readlink -f "$HOME/.pi/agent/extensions/agent-guard.ts" 2>/dev/null || echo missing)"
   exit 0
 fi
 "$here/scripts/safe-install" --link --marker "agent-guard" --check --version "$here/scripts/agent-guard" "$bin/agent-guard"
 "$here/scripts/safe-install" --link --marker "safe-install" --check --help "$here/scripts/safe-install" "$bin/safe-install"
+"$here/scripts/safe-install" --link --marker "evidence" --check --help "$here/scripts/evidence" "$bin/evidence"
 if [ -d "$HOME/.pi/agent/extensions" ]; then
   /bin/ln -sfn -- "$here/adapters/pi/agent-guard.ts" "$HOME/.pi/agent/extensions/agent-guard.ts"
   echo "pi: extension linked"
@@ -61,14 +63,15 @@ targets = [
     (os.path.expanduser("~/.claude/settings.json"), "Bash|Monitor", "claude", "hooks"),
     (os.path.expanduser("~/.codex/hooks.json"), ".*", "codex", "hooks"),
 ]
-for path, matcher, host, key in targets:
+for (path, matcher, host, key), (event, sub) in [(t, e) for t in targets
+                                                for e in (("PreToolUse", "hook"), ("PostToolUse", "post-hook"))]:
     real = os.path.realpath(path)
     data = json.load(open(real)) if os.path.exists(real) else {}
-    pre = data.setdefault(key, {}).setdefault("PreToolUse", [])
-    cmd = hook["command"].replace("HOST", host)
+    pre = data.setdefault(key, {}).setdefault(event, [])
+    cmd = hook["command"].replace("HOST", host).replace(" hook ", f" {sub} ")
     entry = next((e for e in pre if any(h.get("command") == cmd for h in e.get("hooks", []))), None)
     current = entry is not None and entry.get("matcher") == matcher
-    print(f"{host}: hook {'present' if current else 'stale' if entry else 'missing'} in {path}")
+    print(f"{host} {event}: hook {'present' if current else 'stale' if entry else 'missing'} in {path}")
     if current or check_only:
         continue
     if entry:
@@ -80,5 +83,5 @@ for path, matcher, host, key in targets:
         json.dump(data, fh, indent=2)
         fh.write("\n")
     os.replace(tmp, real)
-    print(f"{host}: hook added")
+    print(f"{host} {event}: hook added")
 PY

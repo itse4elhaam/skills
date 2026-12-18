@@ -5,6 +5,8 @@ description: Laptop compute caps - keep Elhaam's workstation at or under 60% CPU
 
 # Laptop compute caps
 
+**Live state comes from `machine-truth`.** Before reporting or acting on whether a render, heavy job or `capped-*` scope is running, frozen, idle or on which GPU, run `evidence -- machine-truth` and cite it. ps state, process age and job names don't show liveness.
+
 Before throttling a heavy job, check whether Elhaam is away from the desk:
 
 ```bash

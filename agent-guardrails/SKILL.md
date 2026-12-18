@@ -26,8 +26,20 @@ Overridable rules print an override: prefix the command with `AGENT_GUARD_CONFIR
 | `drive-delete` | `rclone purge/delete/deletefile/rmdirs/cleanup` |
 | `t3-state-db` | writes to `~/.t3/userdata/state*.sqlite` and `server-owner.sqlite`. Use `sqlite3 -readonly` |
 | `colab-only-render` | delegated to `colab-gate local-ok`, which owns those patterns |
+| `credential-retry` | a second `sudo -S` / `sshpass` attempt against a host after one failed, until a secret file newer than the failure exists. Get a fresh one through `request_secret` (delivery: file) |
 
 It reads commands the way the shell does: through `&&`, `;`, pipes, `$(...)`, `bash -c`, `eval`, heredocs fed to a shell, wrappers such as `sudo`/`timeout`/`env`, `cd` earlier in the line, and `~`/`$HOME`. Quoted text such as commit messages and `echo` arguments is not a command and passes.
+
+## After a command runs
+
+A PostToolUse hook (`agent-guard post-hook`) does two things:
+
+- It records failed password attempts, which feeds `credential-retry`.
+- When an agent lists processes (`ps`, `pgrep`, `top`, `systemctl ... capped`), it adds a reminder to use `machine-truth`. That reminder appears at most once every 10 minutes per session.
+
+## Evidence for claims about live state
+
+`evidence -- <command>` (or `evidence -c '<shell string>'`) runs the command and passes its output through. It also saves the command, a timestamp, the exit code and the output to the session scratchpad, or to `$EVIDENCE_DIR`. Cite the printed path next to any claim about what is running, frozen or held.
 
 ## Installing or replacing a binary
 
@@ -46,4 +58,4 @@ Edit `rules.json`. A new kind of check needs a function in `scripts/agent-guard`
 
 ## Install
 
-`agent-guardrails/install.sh` links `agent-guard` and `safe-install` into `~/.local/bin`, links the pi extension, and registers the hooks in `~/.claude/settings.json` (Bash and Monitor, which also runs shell commands) and `~/.codex/hooks.json` (T3's `~/.codex-elhaam/hooks.json` links there). OpenCode's plugin is committed in dotfiles at `.config/opencode/plugins/agent-guard.ts`. `install.sh --check` reports without changing anything. Hosts load hooks at session start, so sessions that are already open are not covered until they restart.
+`agent-guardrails/install.sh` links `agent-guard`, `safe-install` and `evidence` into `~/.local/bin`, links the pi extension, and registers the PreToolUse and PostToolUse hooks in `~/.claude/settings.json` (Bash and Monitor, which also runs shell commands) and `~/.codex/hooks.json` (T3's `~/.codex-elhaam/hooks.json` links there). OpenCode's plugin is committed in dotfiles at `.config/opencode/plugins/agent-guard.ts`. `install.sh --check` reports without changing anything. Hosts load hooks at session start, so sessions that are already open are not covered until they restart.

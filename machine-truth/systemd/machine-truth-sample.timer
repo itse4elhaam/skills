@@ -1,0 +1,10 @@
+[Unit]
+Description=Sample CPU counters every 30 s so machine-truth can report 1 and 5 minute use
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
