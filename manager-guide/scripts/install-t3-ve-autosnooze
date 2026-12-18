@@ -1,6 +1,7 @@
 #!/bin/bash
-# Install the VE thread watcher: a ~/.local/bin link to the CLI and a systemd
-# user timer (every 90s). Safe to re-run. Never touches the running T3 app.
+# Install the VE thread watcher: a ~/.local/bin link to the CLI, the push
+# watcher service (inotify on T3's state DB) and an hourly safety-sweep timer.
+# Safe to re-run. Never touches the running T3 app.
 # The watcher changes nothing until `t3-ve-autosnooze connect` is approved.
 set -euo pipefail
 [[ $EUID -ne 0 ]] || { echo 'Run as your normal user, not root.' >&2; exit 1; }
@@ -8,8 +9,12 @@ skill_dir="$HOME/.agents/skills/manager-guide"
 unit_dir="$HOME/.config/systemd/user"
 install -d "$HOME/.local/bin" "$unit_dir"
 ln -sfn "$skill_dir/scripts/t3-ve-autosnooze" "$HOME/.local/bin/t3-ve-autosnooze"
-ln -sfn "$skill_dir/systemd/t3-ve-autosnooze.service" "$unit_dir/t3-ve-autosnooze.service"
-ln -sfn "$skill_dir/systemd/t3-ve-autosnooze.timer" "$unit_dir/t3-ve-autosnooze.timer"
+for unit in t3-ve-autosnooze.service t3-ve-autosnooze.timer t3-ve-autosnooze-watch.service; do
+  ln -sfn "$skill_dir/systemd/$unit" "$unit_dir/$unit"
+done
 systemctl --user daemon-reload
-systemctl --user enable --now t3-ve-autosnooze.timer
+systemctl --user enable t3-ve-autosnooze.timer
+systemctl --user restart t3-ve-autosnooze.timer  # reschedule an already-active timer
+systemctl --user enable t3-ve-autosnooze-watch.service
+systemctl --user restart t3-ve-autosnooze-watch.service
 "$HOME/.local/bin/t3-ve-autosnooze" status

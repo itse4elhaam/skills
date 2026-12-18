@@ -1,5 +1,5 @@
 [Unit]
-Description=Keep T3 VE (video-editing) threads in the VE group and snoozed (t3-ve-autosnooze)
+Description=Full VE pass over every project (t3-ve-autosnooze run; hourly safety sweep)
 
 [Service]
 Type=oneshot

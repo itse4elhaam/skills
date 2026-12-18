@@ -8,12 +8,15 @@ CLI. It never writes the database and never settles, renames or messages a
 thread.
 
 Usage:
-  t3-ve-autosnooze run [--dry-run] [--json]   one pass (the timer runs this)
+  t3-ve-autosnooze watch                      push mode (the service runs this): wake on
+                                              state-DB writes, act on Content threads
+  t3-ve-autosnooze run [--dry-run] [--json]   one full pass over every project (the
+                                              hourly safety-sweep timer runs this)
   t3-ve-autosnooze plan [--json]              same as run --dry-run
   t3-ve-autosnooze status                     paused?, last run, recent actions
   t3-ve-autosnooze log [N]                    last N log events (default 40)
   t3-ve-autosnooze pause | resume             stop or restart acting
-  t3-ve-autosnooze connect                    one-time OAuth approval (prints a URL to
+  t3-ve-autosnooze connect [--wait MIN]       one-time OAuth approval (listens MIN, default 60) (prints a URL to
                                               open in T3's sidebar browser; pick Full access)
   t3-ve-autosnooze auth                       show whether the stored approval is valid
 
@@ -22,6 +25,15 @@ approval-required caller. `connect` runs T3's own MCP OAuth flow so Elhaam can
 approve this client at Full access; the token is kept at 0600 in the state dir
 and lasts until T3 expires it (then `connect` again). Without a valid approval
 the timer only plans and logs `auth.missing`; it changes nothing.
+
+Push: `watch` holds one inotify watch on T3's userdata directory. A write to
+the state DB's WAL wakes it; it waits COALESCE_S for the burst to settle, then
+runs an index-backed probe of the Content project's threads (count and newest
+updated_at). Only when that changes does it plan those threads, and only when
+the plan is non-empty does it run a full pass. Nothing is written to disk on
+the idle path. inotify can miss work (daemon down, queue overflow, VE threads
+created outside Content, a backoff expiring), so the timer still runs a full
+sweep hourly.
 
 Exit codes: 0 ok (including paused or T3 not running), 1 a change failed,
 2 usage error.
@@ -41,7 +53,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "1"
+VERSION = "2"
 HOME = Path.home()
 T3_HOME = Path(os.environ.get("T3CODE_HOME", HOME / ".t3"))
 STATE_DB = T3_HOME / "userdata" / "statev2.sqlite"
@@ -55,6 +67,10 @@ BACKOFF_S = 3600
 QUIET_FILE = STATE_DIR / "quiet.json"
 LOG_MAX_BYTES = 1_000_000  # rotate at 1 MB, keep 3 old files (~4 MB, months of history)
 LOG_KEEP = 3
+LOCK_FILE = STATE_DIR / "run.lock"
+# Push mode watches threads in these projects (by workspace root).
+WATCH_ROOTS = [str(HOME / "workspace" / "content")]
+COALESCE_S = 4.0  # after the first WAL write, wait this long so a burst becomes one probe
 
 VE_GROUP = {
     "id": "ad7a21a2-827a-4e8b-98bd-16328068be3c",
@@ -105,11 +121,22 @@ def log(event: str, level: str = "info", **fields) -> None:
 
 # ---------- read state (read-only) ----------
 
-def read_threads() -> list[dict]:
-    uri = f"file:{STATE_DB}?mode=ro"
-    con = sqlite3.connect(uri, uri=True, timeout=5)
+def _connect_ro() -> sqlite3.Connection:
+    con = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=5)
+    con.execute("PRAGMA query_only = ON")
+    return con
+
+
+PROJECTS_SQL = ("SELECT project_id FROM projection_projects WHERE deleted_at IS NULL AND workspace_root IN (%s)")
+
+
+def read_threads(roots: list[str] | None = None) -> list[dict]:
+    con = _connect_ro()
+    where, params = "", []
+    if roots:
+        where = f" AND project_id IN ({PROJECTS_SQL % ','.join('?' * len(roots))})"
+        params = list(roots)
     try:
-        con.execute("PRAGMA query_only = ON")
         rows = con.execute(
             """
             SELECT thread_id, title,
@@ -121,8 +148,8 @@ def read_threads() -> list[dict]:
                    json_extract(payload_json, '$.lineage.sideChat'),
                    json_extract(payload_json, '$.lineage.workflowStep')
             FROM orchestration_v2_projection_threads
-            WHERE deleted_at IS NULL AND archived_at IS NULL
-            """
+            WHERE deleted_at IS NULL AND archived_at IS NULL"""
+            + where, params
         ).fetchall()
     finally:
         con.close()
@@ -234,7 +261,7 @@ def stored_token() -> str | None:
     return data["access_token"]
 
 
-def cmd_connect() -> int:
+def cmd_connect(wait_s: int = 3600) -> int:
     """T3's own MCP OAuth flow (DCR + PKCE) with a loopback redirect."""
     import base64
     import hashlib
@@ -280,7 +307,7 @@ def cmd_connect() -> int:
             "scope": "orchestration:read orchestration:operate", "resource": f"{origin}/mcp"})
         print("Open this in T3's sidebar browser and approve with Full access:\n" + url, flush=True)
         log("auth.connect_started", client_id=client_id)
-        srv.timeout = 600
+        srv.timeout = wait_s
         srv.handle_request()
     if result.get("state") != state or "code" not in result:
         log("auth.connect_failed", level="error", error=result.get("error", "no code"))
@@ -403,6 +430,18 @@ def cmd_run(dry_run: bool, as_json: bool) -> int:
         quiet_log("auth.missing", "auth.missing", level="warn", planned=len(todo),
                   threads=[t["threadId"] for t in todo], hint="run: t3-ve-autosnooze connect")
         return 0
+    import fcntl
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    lock = open(LOCK_FILE, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log("run.skipped_locked", planned=len(todo))  # the sweep and the watcher overlapped
+        return 0
+    # Re-plan under the lock: the other runner may have just fixed these.
+    todo = [t for t in plan(read_threads()) if t["threadId"] in {x["threadId"] for x in todo}]
+    if not todo:
+        return 0
     failures = 0
     log("run.start", planned=len(todo), held=len(held), origin=origin)
     try:
@@ -439,11 +478,98 @@ def cmd_run(dry_run: bool, as_json: bool) -> int:
     return 1 if failures or unverified else 0
 
 
+def _inotify():
+    """Minimal stdlib inotify (ctypes). Returns (fd, libc)."""
+    import ctypes
+    import ctypes.util
+    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    fd = libc.inotify_init1(os.O_CLOEXEC)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "inotify_init1")
+    IN_MODIFY, IN_CREATE, IN_MOVED_TO = 0x2, 0x100, 0x80
+    wd = libc.inotify_add_watch(fd, str(STATE_DB.parent).encode(), IN_MODIFY | IN_CREATE | IN_MOVED_TO)
+    if wd < 0:
+        raise OSError(ctypes.get_errno(), f"inotify_add_watch {STATE_DB.parent}")
+    return fd
+
+
+def _wal_touched(buf: bytes) -> bool:
+    import struct
+    wal = STATE_DB.name + "-wal"
+    i, hit = 0, False
+    while i + 16 <= len(buf):
+        _wd, mask, _cookie, length = struct.unpack_from("iIII", buf, i)
+        name = buf[i + 16:i + 16 + length].split(b"\0", 1)[0].decode(errors="replace")
+        if name in (wal, STATE_DB.name) or mask & 0x4000:  # 0x4000 = IN_Q_OVERFLOW
+            hit = True
+        i += 16 + length
+    return hit
+
+
+def probe(roots: list[str]) -> tuple:
+    """Index-backed signature of the watched projects' threads, plus the token mtime
+    (so an approval made while threads wait is acted on at the next wake)."""
+    con = _connect_ro()
+    try:
+        sig = con.execute(
+            "SELECT count(*), max(updated_at) FROM orchestration_v2_projection_threads"
+            f" WHERE project_id IN ({PROJECTS_SQL % ','.join('?' * len(roots))})", roots).fetchone()
+    finally:
+        con.close()
+    try:
+        tok = TOKEN_FILE.stat().st_mtime
+    except OSError:
+        tok = None
+    return (*sig, tok)
+
+
+def cmd_watch() -> int:
+    import select
+    fd = _inotify()
+    log("watch.start", roots=WATCH_ROOTS, coalesce_s=COALESCE_S)
+    last = None
+    attempted = None  # the plan we last acted on; an unchanged plan is left to the sweep
+    wakes = probes = passes = 0
+    stats_at = time.monotonic()
+    while True:
+        try:
+            sig = probe(WATCH_ROOTS)
+            probes += 1
+            if sig != last:
+                last = sig
+                todo = plan(read_threads(WATCH_ROOTS))
+                key = (frozenset((t["threadId"], t["state"]) for t in todo), sig[-1])
+                if not todo:
+                    attempted = None  # so a thread that wakes again in the same state is caught
+                elif key != attempted:
+                    attempted = key
+                    passes += 1
+                    log("watch.trigger", planned=len(todo), threads=[t["threadId"] for t in todo])
+                    cmd_run(False, False)
+                    last = probe(WATCH_ROOTS)  # our own changes bump updated_at; don't re-trigger on them
+        except sqlite3.Error as exc:
+            quiet_log("watch.read_failed", "watch.read_failed", level="warn", error=str(exc))
+        if time.monotonic() - stats_at >= 86400:
+            log("watch.stats", wakes=wakes, probes=probes, passes=passes)
+            wakes = probes = passes = 0
+            stats_at = time.monotonic()
+        # Block until the WAL is written, then let the burst settle.
+        while True:
+            select.select([fd], [], [])
+            if _wal_touched(os.read(fd, 65536)):
+                break
+        wakes += 1
+        time.sleep(COALESCE_S)
+        while select.select([fd], [], [], 0)[0]:
+            os.read(fd, 65536)  # drain what arrived during the wait
+
+
 def cmd_status() -> int:
     print(f"paused: {'yes' if PAUSE_FILE.exists() else 'no'}  (pause file: {PAUSE_FILE})")
-    timer = subprocess.run(["systemctl", "--user", "is-active", "t3-ve-autosnooze.timer"],
-                           capture_output=True, text=True)
-    print(f"timer: {timer.stdout.strip() or 'unknown'}")
+    for unit, label in (("t3-ve-autosnooze-watch.service", "push watcher"),
+                        ("t3-ve-autosnooze.timer", "hourly sweep")):
+        st = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True)
+        print(f"{label}: {st.stdout.strip() or 'unknown'}  ({unit})")
     print(f"log: {LOG_FILE}")
     cmd_auth()
     return cmd_log(10)
@@ -466,12 +592,15 @@ def main(argv: list[str]) -> int:
     as_json = "--json" in rest
     if cmd == "run":
         return cmd_run("--dry-run" in rest, as_json)
+    if cmd == "watch":
+        return cmd_watch()
     if cmd == "plan":
         return cmd_run(True, as_json)
     if cmd == "status":
         return cmd_status()
     if cmd == "connect":
-        return cmd_connect()
+        wait = int(rest[rest.index("--wait") + 1]) if "--wait" in rest else 60
+        return cmd_connect(wait * 60)
     if cmd == "auth":
         return cmd_auth()
     if cmd == "log":
