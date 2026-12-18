@@ -77,6 +77,15 @@ capped.sh -- bash -c 'ffmpeg -threads "$CAPPED_CPUS" -i in.mov ... out.mp4'
 capped.sh --mem 12G -- bash -c 'python -I transcribe.py --threads "$CAPPED_CPUS" ...'   # faster-whisper cpu_threads
 ```
 
+## Dictation comes first
+
+Desktop dictation always gets the CPU ahead of heavy work (`~/dotfiles/apps/dictation-priority`, installed 19 Dec 2026):
+
+- `capped.sh` scopes land in `background.slice` (`CPUWeight=25`). T3 Code agents sit in `app-t3code-agents.slice` (`CPUWeight=30`). Dictation runs in `dictation.slice` (`CPUWeight=1000`) at nice -10, set by a system76-scheduler rule.
+- `dictation-guard.service` freezes every running `capped-*.scope` while dictation records or transcribes. It thaws them 6 s after dictation goes quiet, or after 5 min at most. It only thaws scopes it froze itself, so a scope another agent froze stays frozen. Stopping the service thaws everything it froze. See `dictation-guard status` and `dictation-guard log`.
+- A capped job therefore pauses for a few seconds whenever Elhaam dictates. That's expected; don't work around it.
+- Undo everything with `~/dotfiles/apps/dictation-priority/install --uninstall`.
+
 ## Cap a background unit
 
 Every heavy user timer or service (backups, archive uploads, git syncs) caps its own disk writes. In the `[Service]` section:
@@ -100,11 +109,11 @@ Capped today: `t3-archive`, `untangle-archive`, `content-git-sync`, `content-das
 
 Proven on this machine, 15 Nov 2026: i7-1370P, 20 logical CPUs (6 P-cores with HT are CPUs 0-11, 8 E-cores are 12-19), 62 GiB RAM, 19 GiB swap, cgroup v2.
 
-- The user systemd instance delegates only the `memory`, `pids` and `io` controllers (`cat /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/cgroup.controllers`), not `cpu`. `systemd-run --user -p CPUQuota=` therefore has no effect. CPU is capped by pinning (`taskset`) and priority (`nice`), RAM by the scope's `MemoryMax`.
+- Since 19 Dec 2026 the user manager also has the `cpu` controller (`Delegate=pids memory io cpu`), so `CPUWeight=` on user slices, services and scopes is real. Check `/sys/fs/cgroup/<ControlGroup>/cpu.weight`, not `systemctl --user show -p CPUWeight`, which reports the property even when the kernel ignores it. `CPUQuota=` would also work now, but jobs are still capped by pinning (`taskset`) and priority (`nice`) because the governor needs to move CPUs live. RAM is capped by the scope's `MemoryMax`. With `cpu` on, sibling cgroups share CPU by weight, so `nice` only ranks processes within one cgroup.
 - `MemorySwapMax=0` makes a job die at its cap instead of pushing the laptop into swap.
 - **Disk I/O is the usual cause of lag when CPU and RAM look fine.** On 18 Dec 2026 a capped Remotion render wrote about 26 MB/s (bursts near 200 MB/s) to `/tmp` on the encrypted root. ext4 journal waits (`jbd2_log_wait_commit`, `do_get_write_access`) stalled T3 Code and Edge, pushing system I/O pressure to 70%. Freezing the render dropped it to 0%. Check with `cat /proc/pressure/io` (`some avg10` above ~20 means lag).
 - `ionice -c3` and `IOWeight` do nothing here: `nvme0n1` uses `kyber` and iocost is off. Only `io.max` throttles. Writes are attributed at the dm layer (`252:0`, `252:1`), so a limit on `/dev/nvme0n1` alone never applies. That is why `capped.sh` writes `io.max` itself on every layer.
-- `io.max` needs the `io` controller delegated to the user manager: `/etc/systemd/system/user@.service.d/delegate.conf` holds `Delegate=pids memory io` (installed 18 Dec 2026). `capped.sh` enables `+io` down its own cgroup path and logs `io cap: ...`. If it logs `not delegated`, the write cap is not enforced. A user manager that started before that file existed still ignores `IOWriteBandwidthMax=` until the next login (seen 18 Dec 2026: the property was set, `io.max` stayed empty), which is why `capped.sh` and `io-cap-self.sh` write `io.max` themselves.
+- `io.max` needs the `io` controller delegated to the user manager: `/etc/systemd/system/user@.service.d/delegate.conf` holds `Delegate=pids memory io cpu` (io since 18 Dec 2026, cpu since 19 Dec 2026). `capped.sh` enables `+io` down its own cgroup path and logs `io cap: ...`. If it logs `not delegated`, the write cap is not enforced. A user manager that started before that file existed still ignores `IOWriteBandwidthMax=` until the next login (seen 18 Dec 2026: the property was set, `io.max` stayed empty), which is why `capped.sh` and `io-cap-self.sh` write `io.max` themselves.
 - Video and render scratch belongs in RAM (`zero-ssd-video`). The `/dev/shm` `TMPDIR` default covers Remotion frames, puppeteer profiles and ffmpeg temp files.
 - The **35 GiB** free-space floor on `/` protects the NVMe SSD from write amplification and sudden latency spikes when free SLC cache shrinks. Both the pre-flight gate and the 2 s governor enforce it and fire `notify-send -u critical` on breach.
 - A cap set once at start doesn't hold: in a test on 15 Nov 2026, other load rose mid-run and the machine reached 57.7%, hence the governor. The memory cap stays fixed at its start value.
