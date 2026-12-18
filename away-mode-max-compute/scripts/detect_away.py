@@ -648,7 +648,7 @@ def evaluate_away_state(
         tier = "throttled_away"
         recommended_mode = "throttled_away"
         cpu_pct_budget = 50
-        recommended_ram_pct = 70
+        recommended_ram_pct = 85
         max_compute_allowed = False
     elif base_tier == "max_100":
         tier = "max_100"
@@ -660,19 +660,19 @@ def evaluate_away_state(
         tier = "ramp_85"
         recommended_mode = "ramp_85"
         cpu_pct_budget = 85
-        recommended_ram_pct = 80
+        recommended_ram_pct = 85
         max_compute_allowed = False
     elif base_tier == "ramp_70":
         tier = "ramp_70"
         recommended_mode = "ramp_70"
         cpu_pct_budget = 70
-        recommended_ram_pct = 75
+        recommended_ram_pct = 85
         max_compute_allowed = False
     else:
         tier = "capped_60"
         recommended_mode = "capped"
         cpu_pct_budget = 60
-        recommended_ram_pct = 70
+        recommended_ram_pct = 85
         max_compute_allowed = False
 
     recommended_cpus = max(1, (cpu_count * cpu_pct_budget) // 100)

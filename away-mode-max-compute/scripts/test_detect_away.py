@@ -43,7 +43,7 @@ class EvaluateAwayStateTests(unittest.TestCase):
         self.assertEqual(res["recommended_mode"], "capped")
         self.assertFalse(res["max_compute_allowed"])
         self.assertEqual(res["recommended_budget"]["cpus"], 12)
-        self.assertEqual(res["recommended_budget"]["ram_cap_pct"], 70)
+        self.assertEqual(res["recommended_budget"]["ram_cap_pct"], 85)
 
     def test_screen_locked_activates_max_compute(self):
         res = da.evaluate_away_state(

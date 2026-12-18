@@ -1,13 +1,13 @@
 ---
 name: away-mode-max-compute
-description: Auto-detect when Elhaam is away from the laptop (screen locked, display off, phone prompt, idle keyboard, or Nightwatch awake) and switch heavy jobs from 60% CPU / 70% RAM caps to full max-compute local parallelism or Google Colab GPUs. Use before throttling any heavy compute, build, render, transcription, or batch job.
+description: Auto-detect when Elhaam is away from the laptop (screen locked, display off, phone prompt, idle keyboard, or Nightwatch awake) and switch heavy jobs from the 60% CPU cap to full max-compute local parallelism or Google Colab GPUs. Use before throttling any heavy compute, build, render, transcription, or batch job.
 ---
 
 # Away-mode max compute
 
 **Live state comes from `machine-truth`.** Before reporting or acting on whether a render, heavy job or `capped-*` scope is running, frozen, idle or on which GPU, run `evidence -- machine-truth` and cite it. ps state, process age and job names don't show liveness.
 
-When Elhaam is away from the desk, do not let heavy work crawl under interactive 60% CPU / 70% RAM caps. Use the machine's full headroom or Google Colab GPUs so results land fast, without cutting depth or quality.
+When Elhaam is away from the desk, do not let heavy work crawl under the interactive 60% CPU cap. Use the machine's full headroom or Google Colab GPUs so results land fast, without cutting depth or quality.
 
 ## Check presence first
 
@@ -23,11 +23,11 @@ Act on `tier=...` / `recommended=...` (the progressive away-mode curve):
 
 | State | Tier | CPU budget | RAM cap | `recommended` |
 | --- | --- | --- | --- | --- |
-| Active, mic/dictation active (within 90 s), or unlocked idle `< 15 min` (`< 900 s`) | `capped_60` | `60%` (`<= floor(nproc * 0.60)`) | `70%` | `capped` |
-| Unlocked idle `15–20 min` (`900 s <= idle < 1200 s`) | `ramp_70` | `70%` (`floor(nproc * 0.70)`) | `75%` | `ramp_70` |
-| Unlocked idle `20–25 min` (`1200 s <= idle < 1500 s`) | `ramp_85` | `85%` (`floor(nproc * 0.85)`) | `80%` | `ramp_85` |
+| Active, mic/dictation active (within 90 s), or unlocked idle `< 15 min` (`< 900 s`) | `capped_60` | `60%` (`<= floor(nproc * 0.60)`) | `85%` | `capped` |
+| Unlocked idle `15–20 min` (`900 s <= idle < 1200 s`) | `ramp_70` | `70%` (`floor(nproc * 0.70)`) | `85%` | `ramp_70` |
+| Unlocked idle `20–25 min` (`1200 s <= idle < 1500 s`) | `ramp_85` | `85%` (`floor(nproc * 0.85)`) | `85%` | `ramp_85` |
 | **Screen locked** (immediately) OR unlocked idle `>= 25 min` (`1500 s+`) | `max_100` | `100%` (all CPUs) | `85%` | `max_compute` |
-| Away, but thermal, disk, or battery guardrail is tripped | `throttled_away` | `50%` | `70%` | `throttled_away` |
+| Away, but thermal, disk, or battery guardrail is tripped | `throttled_away` | `50%` | `85%` | `throttled_away` |
 
 **Instant snap-back on return:** `capped.sh` polls every **2 seconds**. The moment the screen unlocks with input, `GetIdletime < 5000 ms`, or mic/dictation becomes active, `taskset -acp` immediately snaps every PID/thread in `cgroup.procs` back down to `<= 60%` CPU without killing the job.
 
