@@ -29,6 +29,18 @@ cat /proc/pressure/io                                                    # some 
 
 `disk-writes.service` (a user service) samples every cgroup's `io.stat` once a minute and appends the busy minutes to `~/.local/state/disk-writes/writes.jsonl`. The log rotates at 1 MiB, which covers about a week. It counts bytes on the `/` device only, since the NVMe and LUKS layers repeat the same bytes. `user:app.slice/(exited)` means a job that ended between samples. `(kernel)` covers journal commits and other writes no cgroup accounts for. Then cap or move the writer: run it through `capped.sh`, give its unit `io-cap-self.sh` (below), or move its scratch to `/dev/shm`.
 
+## Temperature history
+
+`thermal-log.service` (a user service from `~/dotfiles/scripts/install-thermal-log`) logs CPU package, hottest core, NVMe, clocks, busy %, package throttle events, tier and capped scopes every 30 s to `~/.local/state/thermal-log/`. Check it before judging whether a job ran hot or a cooling change helped:
+
+```bash
+thermal-log now                          # live reading + logger health
+thermal-log summary --since 24h          # avg / p95 / max, minutes over 85/88/91/96 C, throttle events
+thermal-log peaks --since 7d --over 88   # hot episodes and the capped jobs running then
+```
+
+Heat tracks package watts, not CPU count: the firmware caps sustained power (PL1) at 28 W, and a few busy cores already reach it, so the package sits around 85 to 90 C whether the job has 4 CPUs or 12. Measured 19 Dec 2026 on a Remotion render: PL1 28 W gave 80 C average and a 91 C peak, while PL1 20 W gave 70 C average and a 76 C peak, with clocks only 6% lower.
+
 ## The caps (progressive away-mode curve)
 
 The **whole machine** stays within the active tier's budget while agent work runs: the job plus everything already running (other agents' jobs, his browser and apps). Budget against the machine's current load, never the job alone. One capped heavy job at a time.
