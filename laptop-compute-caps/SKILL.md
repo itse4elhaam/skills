@@ -39,7 +39,7 @@ thermal-log summary --since 24h          # avg / p95 / max, minutes over 85/88/9
 thermal-log peaks --since 7d --over 88   # hot episodes and the capped jobs running then
 ```
 
-Heat tracks package watts, not CPU count: the firmware caps sustained power (PL1) at 28 W, and a few busy cores already reach it, so the package sits around 85 to 90 C whether the job has 4 CPUs or 12. Measured 19 Dec 2026 on a Remotion render: PL1 28 W gave 80 C average and a 91 C peak, while PL1 20 W gave 70 C average and a 76 C peak, with clocks only 6% lower.
+Heat tracks package watts more than CPU count. The firmware caps sustained power (PL1) at 28 W and allows 60 W bursts (PL2), and at about 23% machine busy the package already sat at 28 W. A 19 Dec 2026 spot test on a Remotion render, 2 to 3 min per phase with an uncontrolled workload, gave these results: PL1 28 W averaged 80 C and peaked at 91 C; PL1 20 W averaged 70 C and peaked at 76 C. Throughput was not measured, and neither was a full-machine load.
 
 ## The caps (progressive away-mode curve)
 
