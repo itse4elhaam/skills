@@ -29,15 +29,7 @@ Whenever a worker finishes, a dependency clears, a blocker appears, a long wait 
 
 In T3 Code, check `orchestrator_capabilities` before the first delegation. Consider Codex, Antigravity and Claude even when the parent uses another provider. Follow the host's rules for native workers and `delegate_task`, including for work beyond native slots. Elsewhere use the available native tools. Honor explicit model choices, permission boundaries and required reviewers.
 
-| Assignment | Starting provider and model |
-|---|---|
-| Bulk extraction, categorization and repetitive edits | Antigravity `gemini-4-hydrogen` |
-| Scripts, test runs and repeatable checks | Codex `gpt-6.2-sol` |
-| Visual design, interface judgment and complex investigation | Codex `gpt-6.3-astra` |
-| Writing, editing and reader comprehension | Antigravity `gemini-4-neon` |
-| Independent critique, architecture and engineering trade-offs | Claude `claude-opus-5-5` |
-
-Use live availability. If a selected model is unavailable, report it and use only an authorized substitute. For code performance tuning, try Neon on a bounded change and compare before and after on the same workload, including correctness checks. Treat model preferences as starting points and revise them using verified outcomes.
+Use [model-router](../model-router/SKILL.md) before assigning each authorized worker. Pass the eligible models to `model-route decide`. Check each returned result independently and give your own assessment. If the selected model is unavailable, report it and use only an authorized substitute.
 
 ## Use the workstation within its limits
 

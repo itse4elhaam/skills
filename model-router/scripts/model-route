@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Recommend a worker without launching one."""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import yaml
+
+sys.dont_write_bytecode = True
+import quota
+
+POLICY = yaml.safe_load((Path(__file__).resolve().parents[1] / "policy.yaml").read_text())
+MODELS = POLICY["models"]
+TASKS = {"direct": "direct"}
+for mode in ("fixed", "quota", "council"):
+    TASKS.update(dict.fromkeys(POLICY[mode], mode))
+
+
+def band(value):
+    if value is None:
+        return len(POLICY["bands"])
+    return next((i for i, threshold in enumerate(POLICY["bands"]) if value >= threshold),
+                len(POLICY["bands"]) + 1)
+
+
+def decide(task, available, get):
+    mode = TASKS[task]
+    result = dict(version=POLICY["version"], task=task, strategy=mode,
+                  verify="orchestrator", skipped={}, candidates=[])
+    if mode == "direct":
+        return dict(result, action="tool", reason="deterministic operation")
+    workers = result["candidates"]
+    for spec in POLICY[mode][task]:
+        name, _, effort = spec.partition(".")
+        provider, model, key = MODELS[name]
+        if name not in available:
+            result["skipped"][name] = "not in eligible catalog"
+            continue
+        remaining = get(provider)
+        if remaining == 0:
+            result["skipped"][name] = "exhausted"
+            continue
+        workers.append(dict(name=name, provider=provider, model=model, remaining=remaining,
+                            options={key: effort} if effort else {}))
+        if mode == "fixed":
+            break
+    if mode == "council":
+        return dict(result, action="council" if workers else "blocked",
+                    complete=len(workers) == len(POLICY[mode][task]), reason="independent seats")
+    if mode == "quota":
+        workers.sort(key=lambda w: band(w["remaining"]))
+    if not workers:
+        return dict(result, action="blocked", reason="no eligible candidate")
+    reason = "first eligible" if mode == "fixed" else "best quota band, then preference order"
+    return dict(result, action="worker", selected=workers[0]["name"], reason=reason)
+
+
+def percentage(raw):
+    if raw == "unknown":
+        return None
+    value = float(raw)
+    if not 0 <= value <= 100:
+        raise argparse.ArgumentTypeError("expected 0..100 or unknown")
+    return value
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("command", choices=["categories", "status", "decide", "explain", "simulate"])
+    p.add_argument("--task", choices=TASKS)
+    p.add_argument("--available", help="comma-separated eligible aliases, empty for none")
+    p.add_argument("--refresh", action="store_true")
+    p.add_argument("--json", action="store_true", help="JSON is the default")
+    for name in quota.READERS:
+        p.add_argument("--" + name, type=percentage, default=argparse.SUPPRESS)
+    args = p.parse_args()
+    simulate = args.command == "simulate"
+    if not simulate and set(vars(args)).intersection(quota.READERS):
+        p.error("quota overrides require simulate")
+    snapshot = {}
+
+    def get(provider):
+        if simulate:
+            return getattr(args, provider, None)
+        if provider not in snapshot:
+            snapshot[provider] = quota.read(provider, args.refresh)
+        return snapshot[provider]["remaining"]
+
+    if args.command == "categories":
+        data = dict(tasks=TASKS, models=MODELS)
+    elif args.command == "status":
+        for provider in quota.READERS:
+            get(provider)
+        data = snapshot
+    else:
+        if not args.task:
+            p.error("--task required")
+        available = set(MODELS) - {"helium"}
+        if args.available is not None:
+            available = set(filter(None, args.available.split(",")))
+            if available - MODELS.keys():
+                p.error("unknown model alias")
+        data = decide(args.task, available, get)
+        data["simulation"] = simulate
+        if args.command == "explain":
+            data.update(snapshot=snapshot, bands=POLICY["bands"])
+    print(json.dumps(data, indent=2))
+    return 2 if data.get("action") == "blocked" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

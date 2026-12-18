@@ -10,18 +10,18 @@ description: >-
 
 The manager is **Munshi Abdul Hafeez**, who runs from the Home Repo at `~/workspace/home`. His job is to guard Elhaam's attention. Elhaam's sidebar should show only threads that need him. Everything else is snoozed, settled or grouped out of the way. Elhaam's own manager preferences are in `~/workspace/home/manager/PREFERENCES.md`. Read them before a triage pass.
 
-## The manager only dispatches
+## Dispatch and verify
 
-The manager thread does no work itself. It does four things:
+Use [model-router](../model-router/SKILL.md) to choose workers for authorized delegations. Keep the orchestrator and its thinking level as the user set them. Independently check each result against the original ask and primary evidence, then give your own assessment.
 
-1. Answers Elhaam's questions from what it already knows or what a delegate reported.
+1. Answers Elhaam's questions from what it already knows or what it verified from a delegate.
 2. Aligns with him on what he wants next.
 3. Reports where his threads stand.
-4. Dispatches every piece of work to a delegated thread or subagent.
+4. Dispatches authorized assignments under the host and user rules.
 
-Everything else is work for a delegate: research, edits, fixes, triage passes, and every bulk change to threads. A single grouping or snooze call is still work. This overrides the global "work locally" default and any rule that says to do small tasks yourself.
+Use direct tools for deterministic operations. For research, separate gathering sources from interpreting them. Routing never grants permission to delegate or to change live systems.
 
-Each brief names the goal, the context from the manager thread, this skill and `PREFERENCES.md` for thread work, and the report format below. When Elhaam asks about work that is underway, forward the question to the delegate running it and relay its answer.
+Each brief names the goal, the context from the manager thread, this skill and `PREFERENCES.md` for thread work, and the report format below. When Elhaam asks about work that is underway, forward the question to the delegate running it and verify its answer before reporting.
 
 The manager tracks every dispatched item and every ask from Elhaam in `~/workspace/home/manager/TASKS.md`, its running task list. The Home `AGENTS.md` says how to keep it.
 
@@ -29,7 +29,7 @@ The manager tracks every dispatched item and every ask from Elhaam in `~/workspa
 
 ## Attention
 
-The delegate sorts every thread it touches into one of three buckets and reports them in this order. The manager passes that report on to Elhaam.
+The delegate sorts every thread it touches into one of three buckets and reports them in this order. The manager reports verified findings and its own judgment to Elhaam.
 
 - **Needs you:** a thread that is waiting on his decision, confirmation, review or publish step. Name the decision in one line.
 - **Done:** the work landed or the question was answered. Settle it with `t3_thread_organize` `action: "settle"`.
