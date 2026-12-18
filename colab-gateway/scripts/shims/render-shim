@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# render-shim: installed as ~/.local/bin/ffmpeg and ~/.local/bin/node (symlinks to this file).
+# While local rendering is off (colab-gate policy local-render=off writes the flag file
+# ~/.local/state/colab-gate/local-render-off), agent processes cannot start a local render
+# even from old code that spawns ffmpeg or the Remotion CLI itself:
+#   - a video encode (ffmpeg) or `remotion render` / `benchmark` -> refused, exit 3
+#   - `remotion bundle` (prep)   -> runs in background.slice capped at 2 CPUs, nice 19
+#   - probes, audio work, stream copies, stills, everything else -> the real binary, untouched
+# Elhaam's own shells (no agent environment) and the policy-on state go straight to the real binary.
+# colab-gate local-ok is the only classifier; this shim never decides on its own.
+name=$(basename "$0")
+self=$(readlink -f "$0")
+state=${COLAB_GATE_STATE_DIR:-$HOME/.local/state/colab-gate}
+
+real=${RENDER_SHIM_REAL:-}
+if [ -z "$real" ]; then
+  IFS=: read -r -a dirs <<<"${PATH:-/usr/bin:/bin}"
+  for d in "${dirs[@]}"; do
+    c="$d/$name"
+    [ -x "$c" ] && [ ! -d "$c" ] || continue
+    [ "$(readlink -f "$c")" = "$self" ] && continue
+    real=$c
+    break
+  done
+fi
+if [ -z "$real" ]; then
+  for c in "/usr/bin/$name" "/bin/$name"; do [ -x "$c" ] && real=$c && break; done
+fi
+[ -n "$real" ] || { echo "render-shim: no real $name found on PATH" >&2; exit 127; }
+
+# Fast path: policy on, or not an agent process.
+[ -e "$state/local-render-off" ] || exec "$real" "$@"
+[ -n "${CLAUDECODE:-}${T3CODE_THREAD_ID:-}${CODEX_THREAD_ID:-}${CODEX_SANDBOX:-}${OPENCODE:-}${COLAB_GATE_ENFORCE:-}" ] \
+  || exec "$real" "$@"
+if [ "$name" = node ]; then
+  case " $* " in *remotion*) ;; *) exec "$real" "$@" ;; esac
+fi
+
+gate=${COLAB_GATE_BIN:-$(command -v colab-gate 2>/dev/null || true)}
+if [ -n "$gate" ]; then
+  rc=0
+  timeout 10 "$gate" local-ok --command "$name $(printf '%q ' "$@")" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    echo "[render-shim] refused: local $name render while local rendering is off. Queue it on Colab with colab-gate." >&2
+    exit 3
+  fi
+fi
+
+if [ "$name" = node ]; then
+  case " $* " in
+    *" bundle "*)
+      if command -v systemd-run >/dev/null 2>&1 &&
+        systemd-run --user --scope --quiet --collect --slice=background.slice -p CPUQuota=200% true 2>/dev/null; then
+        exec systemd-run --user --scope --quiet --collect --slice=background.slice -p CPUQuota=200% -- nice -n 19 "$real" "$@"
+      fi
+      exec nice -n 19 "$real" "$@"
+      ;;
+  esac
+fi
+exec "$real" "$@"

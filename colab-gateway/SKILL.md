@@ -43,6 +43,12 @@ Elhaam's rule since Dec 19: every render runs on Colab through this gateway, wit
 - On exit 3, do not work around it. Queue for a runtime (`colab-gate run --job <name> [--cpu | --gpu-order G4,L4] -- <cmd>`) and wait your turn. Remotion on Colab renders on the CPU, so `--cpu` runtimes work when no GPU is free.
 - With local rendering allowed, `colab-gate estimate --gpu-minutes 6 --local-minutes 60` says whether queueing beats the laptop.
 
+Enforcement doesn't depend on any agent following this page:
+- `colab-gate policy` keeps the flag file `~/.local/state/colab-gate/local-render-off` in step with the switch.
+- `scripts/shims/render-shim` is installed as `~/.local/bin/ffmpeg` and `~/.local/bin/node`, ahead of the real binaries on PATH. In an agent process (`CLAUDECODE`, `T3CODE_THREAD_ID`, `CODEX_*`, `OPENCODE`), while the flag exists, it refuses a video encode or a Remotion `render` with exit 3. This holds even when old code in a stale worktree spawns them itself.
+- `remotion bundle` runs in `background.slice` at 2 CPUs. Probes, audio work, stream copies and stills pass through untouched, and so does everything in Elhaam's own shells.
+- The content repo's `build_guard` applies the same check to every subprocess a render script starts.
+
 ## Queue order
 
 The queue is FIFO per class. Move a ticket only on Elhaam's or the manager's say-so:
