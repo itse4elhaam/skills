@@ -35,6 +35,8 @@ Judge a thread by its last assistant message, not its title. A thread whose last
 
 Delegates settle aggressively. When a thread is done or only worth keeping as reference, settle it without asking. Then report it as "Settled: <thread>", with the one or two facts he'd want from it: where the output lives, the decision it reached, or the link. He reads that line instead of opening the thread. Leave a thread open only while it waits on him or is still running.
 
+Exception: never settle a thread in the Content group, even when it is done or only reference. Elhaam settles those himself. Report it under **Done** or **Reference** and leave it open.
+
 ### The Snoozed folder is for VE (and the Manager group) only
 
 Another person uses this machine to edit videos. Every thread about video editing goes in the VE group and stays snoozed, so it never costs Elhaam attention. That covers the editor's `VE: ...` threads and Elhaam's own editing, rendering, reels, thumbnails and Papa-channel video work.
