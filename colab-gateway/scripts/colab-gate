@@ -15,6 +15,7 @@ import datetime as dt
 import fcntl
 import json
 import os
+import random
 import re
 import signal
 import statistics
@@ -112,7 +113,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # A runtime granted to a ticket that is not claimed within this long returns to the pool.
     "grant_claim_minutes": 15,
     # Backoff after HTTP 412 (account cap / precondition), seconds.
-    "backoff_412_s": [60, 300],
+    "backoff_412_s": [300, 600],
+    # +/- fraction of random jitter on every backoff, so probes never fall into lockstep.
+    "backoff_jitter": 0.2,
     # Backoff per accelerator after HTTP 503 (no capacity), seconds.
     "backoff_503_s": [20, 120],
     # How often a blocking caller re-checks, seconds.
@@ -555,6 +558,8 @@ def next_alloc_choice(st: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
         live = gpus_live(st)
         if CFG["max_gpus"] and live >= CFG["max_gpus"]:
             continue
+        if mode(st) == "conservative" and live >= 1:
+            continue  # at or below the CU floor: hold what we have, gather no more
         bo = st["backoff"].get("412")
         # A 412 is lifted early only when a GPU has gone away since it was recorded.
         if bo and now() < bo["until"] and live >= bo.get("gpus_live", 0):
@@ -575,8 +580,26 @@ def next_alloc_choice(st: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
 def bump(st: dict[str, Any], key: str, bounds: list[int], **extra: Any) -> float:
     prev = st["backoff"].get(key, {}).get("delay", 0)
     delay = min(bounds[1], max(bounds[0], prev * 2 if prev else bounds[0]))
-    st["backoff"][key] = {"until": now() + delay, "delay": delay, **extra}
-    return delay
+    j = float(CFG.get("backoff_jitter", 0) or 0)
+    wait = delay * random.uniform(1 - j, 1 + j) if j else delay
+    st["backoff"][key] = {"until": now() + wait, "delay": delay, **extra}
+    return round(wait, 1)
+
+
+def note_cap(st: dict[str, Any], live: int, granted: bool) -> None:
+    """Learn Colab's moving per-account GPU cap from every GPU probe; log each new high and refusal level."""
+    cap = st.setdefault("cap", {"max_held": 0, "max_held_at": None, "refused_live": None, "refused_at": None, "history": []})
+    if granted:
+        held = live + 1
+        if held > cap["max_held"]:
+            log("cap_learned", "warn", max_held=held, previous=cap["max_held"],
+                note="Colab granted another GPU; the account held this many at once")
+            cap.update(max_held=held, max_held_at=now())
+    else:
+        if cap["refused_live"] != live:
+            log("cap_refused_at", "warn", gpus_live=live, previous=cap["refused_live"])
+        cap.update(refused_live=live, refused_at=now())
+    cap["history"] = (cap["history"] + [{"at": round(now()), "live": live, "granted": granted}])[-200:]
 
 
 def allocate_step() -> bool:
@@ -617,6 +640,8 @@ def allocate_step() -> bool:
                 }
                 st["backoff"].pop("412" if accel != "NONE" else "412:cpu", None)
                 st["backoff"].pop(f"503:{accel}", None)
+                if accel != "NONE":
+                    note_cap(st, live, True)
                 st["observed"]["at"] = 0  # force a re-list next time
                 if ticket and not ticket.get("grant"):
                     st["runtimes"][session].update(state="granted", granted_to=tid, granted_at=now())
@@ -632,6 +657,8 @@ def allocate_step() -> bool:
             if kind == "412":
                 key = "412" if accel != "NONE" else "412:cpu"
                 d = bump(st, key, CFG["backoff_412_s"], gpus_live=live)
+                if accel != "NONE":
+                    note_cap(st, live, False)
                 log("alloc_refused", "warn", ticket=tid, accel=accel, code=412, gpus_live=live, backoff_s=d)
             elif kind in ("503", "timeout", "400"):
                 d = bump(st, f"503:{accel}", CFG["backoff_503_s"])
@@ -1171,6 +1198,7 @@ def cmd_status(a: argparse.Namespace) -> int:
             "median_job_s": round(median_job_s(st)),
             "local_render": bool(CFG["local_render"]), "cu_floor_reached": FLOOR_FLAG.exists(),
             "swap": st.get("swap"),
+            "cap": {k: v for k, v in (st.get("cap") or {}).items() if k != "history"},
         }
     if a.json:
         print(json.dumps(view, indent=1))
@@ -1179,6 +1207,11 @@ def cmd_status(a: argparse.Namespace) -> int:
     print(f"mode: {m}  (balance {bal if bal is not None else '?'} CU, floor {view['cu_floor']}, "
           f"burn {view['burn_cu_per_h'] if view['burn_cu_per_h'] is not None else '?'} CU/h)")
     print(f"GPUs live on the account: {view['gpus_live']}" + (f" (ceiling {view['max_gpus']})" if view["max_gpus"] else ""))
+    cap = view.get("cap") or {}
+    if cap.get("max_held") or cap.get("refused_live") is not None:
+        print(f"GPU cap learned: held up to {cap.get('max_held', 0)} at once"
+              + (f" ({clock(cap['max_held_at'])})" if cap.get("max_held_at") else "")
+              + (f"; last refused with {cap['refused_live']} live ({clock(cap['refused_at'])})" if cap.get("refused_at") else ""))
     print("local renders: " + ("allowed" if CFG["local_render"] else "OFF (Colab only; `colab-gate policy local-render=on` to lift)"))
     if FLOOR_FLAG.exists():
         print(f"CU FLOOR REACHED: see {FLOOR_FLAG}")
