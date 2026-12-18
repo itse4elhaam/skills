@@ -524,6 +524,21 @@ class GateTest(unittest.TestCase):
         cpu = json.loads(self.gate("acquire", "--job", "render-gpu", "--cpu", "--timeout", "10", "--json").stdout)
         self.assertEqual((cpu["label"], cpu["requested"]), ("render@CPU", "CPU"))
 
+    def test_tick_repins_a_lease_created_without_the_pin(self) -> None:
+        self.set_world(gpu_cap=0)  # queued
+        q = json.loads(self.gate("acquire", "--job", "full", "--gpu-order", "G4", "--timeout", "0", "--json").stdout)
+        self.gate("pin", "--ticket", q["ticket"], "--reason", "keep")
+        st_path = self.tmp / "state" / "state.json"
+        st = json.loads(st_path.read_text())
+        for t in st["tickets"]:
+            t.pop("pinned", None)  # what an older gateway process would do: lease without the pin
+        st_path.write_text(json.dumps(st))
+        self.set_world(gpu_cap=9)
+        got = json.loads(self.gate("acquire", "--job", "full", "--ticket", q["ticket"], "--timeout", "10", "--json").stdout)
+        self.gate("tick", "--quiet")
+        self.assertEqual(self.gate("release", "--lease", got["lease"]).returncode, 3)
+        self.assertEqual(self.gate("release", "--lease", got["lease"], "--delivered").returncode, 0)
+
     def test_cu_floor_flag_file_for_the_manager(self) -> None:
         self.set_world(balance=499.0)
         self.gate("tick", "--force", "--quiet")
