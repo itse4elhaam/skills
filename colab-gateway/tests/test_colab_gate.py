@@ -511,6 +511,19 @@ class GateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("lease_unpinned", self.gate("log", "-n", "80").stdout)
 
+    def test_lease_label_shows_granted_accelerator_not_requested(self) -> None:
+        self.set_world(unavailable=["G4"])
+        got = json.loads(self.gate("acquire", "--job", "ep1-shorts-g4", "--gpu-order", "G4,L4", "--timeout", "10", "--json").stdout)
+        self.assertEqual((got["label"], got["requested"], got["granted"]), ("ep1-shorts@L4", "G4,L4", "L4"))
+        rt = self.status()["runtimes"][0]
+        self.assertEqual((rt["label"], rt["requested"], rt["granted"]), ("ep1-shorts@L4", "G4,L4", "L4"))
+        text = self.gate("status").stdout
+        self.assertIn("ep1-shorts@L4 (asked G4,L4, got L4)", text)
+        self.assertNotIn("ep1-shorts-g4", text)
+        self.assertIn('"label": "ep1-shorts@L4"', self.gate("log", "--grep", "lease_acquired").stdout)
+        cpu = json.loads(self.gate("acquire", "--job", "render-gpu", "--cpu", "--timeout", "10", "--json").stdout)
+        self.assertEqual((cpu["label"], cpu["requested"]), ("render@CPU", "CPU"))
+
     def test_cu_floor_flag_file_for_the_manager(self) -> None:
         self.set_world(balance=499.0)
         self.gate("tick", "--force", "--quiet")

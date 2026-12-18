@@ -746,6 +746,20 @@ def impact_text(st: dict[str, Any], rt: dict[str, Any]) -> str:
 
 # --------------------------------------------------------------------------- leases
 
+_ACCEL_TOKEN = re.compile(r"(?i)(^|[-_.@ ])(g4|l4|t4|a100|h100|cpu|gpu)(?=$|[-_.@ ])")
+
+
+def truthful_label(job: str, accel: str) -> str:
+    """Job name with any accelerator words removed, plus the accelerator actually granted (ep1-shorts@L4)."""
+    base = _ACCEL_TOKEN.sub(lambda m: m.group(1) if m.group(1) not in "-_. " else "", job or "job")
+    base = re.sub(r"[-_.]{2,}", "-", base).strip("-_. @") or "job"
+    return f"{base}@{'CPU' if accel == 'NONE' else accel}"
+
+
+def requested_of(ticket: dict[str, Any]) -> str:
+    return "CPU" if ticket.get("cls") == "cpu" else ",".join(gpu_order_for(ticket))
+
+
 def new_lease(st: dict[str, Any], ticket: dict[str, Any], mode_: str, pid: int | None) -> dict[str, Any]:
     session = ticket["grant"]
     rt = st["runtimes"][session]
@@ -754,6 +768,7 @@ def new_lease(st: dict[str, Any], ticket: dict[str, Any], mode_: str, pid: int |
     lease = {"id": lid, "job": ticket["job"], "session": session, "accel": rt["accel"],
              "acquired": now(), "renewed": now(), "pid": pid, "mode": mode_,
              "waited_s": round(now() - ticket.get("created_orig", ticket["created"])), "owner": ticket.get("owner"),
+             "label": truthful_label(ticket["job"], rt["accel"]), "requested": requested_of(ticket),
              **({"pinned": ticket["pinned"]} if ticket.get("pinned") else {})}
     st["leases"][lid] = lease
     if lease.get("pinned"):
@@ -761,8 +776,8 @@ def new_lease(st: dict[str, Any], ticket: dict[str, Any], mode_: str, pid: int |
     rt.update(state="leased", lease=lid, last_used=now())
     rt.pop("granted_to", None)
     st["tickets"] = [t for t in st["tickets"] if t["id"] != ticket["id"]]
-    log("lease_acquired", lease=lid, ticket=ticket["id"], job=ticket["job"], session=session,
-        accel=rt["accel"], waited=lease["waited_s"], owner=lease["owner"])
+    log("lease_acquired", lease=lid, ticket=ticket["id"], job=ticket["job"], label=lease["label"], session=session,
+        requested=lease["requested"], granted=rt["accel"], accel=rt["accel"], waited=lease["waited_s"], owner=lease["owner"])
     return lease
 
 
@@ -903,9 +918,11 @@ def cmd_acquire(a: argparse.Namespace) -> int:
             if t.get("grant") and t["grant"] in st["runtimes"]:
                 lease = new_lease(st, t, "acquire", None)
                 out = {"status": "leased", "lease": lease["id"], "session": lease["session"], "accel": lease["accel"],
+                       "label": lease["label"], "requested": lease["requested"], "granted": lease["accel"],
                        "waited_s": lease["waited_s"], "mode": mode(st)}
                 print(json.dumps(out) if a.json else
-                      f"{lease['session']}\t{lease['accel']}\tlease={lease['id']}\t(waited {mins(lease['waited_s'])})")
+                      f"{lease['session']}\t{lease['accel']}\tlease={lease['id']}\t{lease['label']}"
+                      f"\t(asked {lease['requested']}, got {lease['accel']}; waited {mins(lease['waited_s'])})")
                 return EXIT_OK
             view = ticket_view(st, t)
             if deadline is not None and now() >= deadline:
@@ -1216,6 +1233,9 @@ def cmd_status(a: argparse.Namespace) -> int:
                 {"session": r["session"], "accel": r["accel"], "state": r["state"], "origin": r["origin"],
                  "lease": r.get("lease"), "job": st["leases"].get(r.get("lease") or "", {}).get("job"),
                  "pinned": st["leases"].get(r.get("lease") or "", {}).get("pinned"),
+                 "label": st["leases"].get(r.get("lease") or "", {}).get("label"),
+                 "requested": st["leases"].get(r.get("lease") or "", {}).get("requested"),
+                 "granted": r["accel"],
                  "owner": st["leases"].get(r.get("lease") or "", {}).get("owner"),
                  "held_s": round(now() - st["leases"][r["lease"]]["acquired"]) if r.get("lease") in st["leases"] else None,
                  "idle_s": round(now() - r["last_used"]) if r["state"] == "warm" else None,
@@ -1252,7 +1272,9 @@ def cmd_status(a: argparse.Namespace) -> int:
     if not view["runtimes"] and not view["foreign"]:
         print("  none")
     for r in view["runtimes"]:
-        detail = (f"leased {r['lease']} to {r['job']} for {mins(r['held_s'])}" + (" PINNED" if r.get("pinned") else "")
+        detail = (f"leased {r['lease']} to {r.get('label') or truthful_label(r['job'] or '', r['accel'])}"
+                  f" (asked {r.get('requested') or '?'}, got {'CPU' if r['accel'] == 'NONE' else r['accel']})"
+                  f" for {mins(r['held_s'])}" + (" PINNED" if r.get("pinned") else "")
                   if r["state"] == "leased"
                   else f"warm, idle {mins(r['idle_s'])}" if r["state"] == "warm" else r["state"])
         print(f"  {r['session']:<16} {r['accel']:<5} {detail}  [{r['origin']}]")
