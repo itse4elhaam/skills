@@ -476,7 +476,13 @@ govern 9>&- </dev/null >&2 &
 gov=$!
 trap 'kill "$gov" 2>/dev/null || true; [ -n "$scratch" ] && rm -rf "$scratch"' EXIT
 rc=0
-systemd-run --user --scope --quiet --collect --unit="$unit" \
+# Land in the low-weight background.slice (dictation-priority) when it exists.
+slice_args=()
+if systemctl --user cat background.slice >/dev/null 2>&1; then
+  slice_args=(--slice=background.slice)
+  log "slice: background.slice (CPUWeight 25; dictation-guard freezes capped-* scopes while dictating)"
+fi
+systemd-run --user --scope --quiet --collect --unit="$unit" "${slice_args[@]}" \
   -p MemoryMax="$mem" -p MemorySwapMax=0 "${io_props[@]}" -- \
   taskset -c "$cpulist" nice -n 19 ionice -c3 "$@" 9>&- || rc=$?
 kill "$gov" 2>/dev/null; wait "$gov" 2>/dev/null || true
