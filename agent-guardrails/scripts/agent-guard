@@ -1,0 +1,629 @@
+#!/usr/bin/env python3
+"""agent-guard: refuse high-blast-radius shell commands before an agent runs them.
+
+One checker for every agent host. Claude Code and Codex call `agent-guard hook` from a PreToolUse
+hook; OpenCode and pi call it from a plugin; anyone can call `agent-guard check -- '<command>'`.
+Rules and messages live in ../rules.json (override with $AGENT_GUARD_CONFIG).
+
+Exit codes: 0 allowed, 2 blocked (reason on stderr), 1 usage error. A bug in the checker never
+blocks: the hook logs the error and allows (fail open), so a broken guard cannot brick every agent.
+Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import glob
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+VERSION = "agent-guard 1.0.0"
+HOME = os.path.expanduser("~")
+CONFIG_PATH = Path(os.environ.get("AGENT_GUARD_CONFIG") or Path(__file__).resolve().parent.parent / "rules.json")
+STATE_DIR = Path(os.environ.get("AGENT_GUARD_STATE_DIR") or Path(HOME) / ".local/state/agent-guard")
+PROC = Path(os.environ.get("AGENT_GUARD_PROC") or "/proc")
+
+SEPARATOR_CHARS = set(";|&()`\n")
+WRAPPERS = {"sudo", "doas", "env", "nice", "nohup", "time", "timeout", "command", "builtin", "exec", "stdbuf",
+            "ionice", "taskset", "chrt", "setsid", "xargs", "systemd-run", "watch", "unbuffer", "caffeinate",
+            "python", "python3", "uv", "uvx", "run", "tool", "!", "{", "then", "do", "else", "if", "while", "until"}
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+INTERPRETERS = {"python", "python3", "node", "bun", "deno", "perl", "ruby"}
+SQLITE_CLIENTS = {"sqlite3", "litecli", "sqlite-utils", "sqlite"}
+SQL_WRITE = re.compile(r"\b(insert|update|delete|drop|alter|create|replace|vacuum|attach|reindex)\b|pragma\s+\w+\s*=",
+                       re.I)
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+OPTION_VALUE = re.compile(r"^[\d.,:%+-]+[smhd]?$")
+HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+
+
+@dataclass
+class Rule:
+    id: str
+    check: str
+    why: str
+    instead: str
+    overridable: bool = True
+
+
+@dataclass
+class Block:
+    rule: Rule
+    detail: str
+
+
+@dataclass
+class Ctx:
+    cwd: str
+    overrides: set[str] = field(default_factory=set)
+    bodies: list[tuple[str, str]] = field(default_factory=list)  # (line, heredoc body)
+    full_text: str = ""
+
+
+# --------------------------------------------------------------------------- config and logging
+
+def load_config() -> dict:
+    cfg = json.loads(CONFIG_PATH.read_text())
+    cfg["_rules"] = [Rule(id=r["id"], check=r["check"], why=r["why"], instead=r["instead"],
+                          overridable=bool(r.get("overridable", True))) for r in cfg["rules"]]
+    cfg["_render_re"] = [re.compile(p) for p in cfg.get("render_cmdline_patterns", [])]
+    return cfg
+
+
+def log(event: str, **fields: object) -> None:
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        path = STATE_DIR / "events.jsonl"
+        if path.exists() and path.stat().st_size > 2_000_000:
+            path.replace(path.with_suffix(".jsonl.1"))
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "event": event, "pid": os.getpid(), **fields}
+        with path.open("a") as fh:
+            fh.write(json.dumps(rec, default=str)[:2000] + "\n")
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------- parsing
+
+def strip_heredocs(text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Remove heredoc bodies so their text is not read as commands. Returns (text, [(line, body)])."""
+    lines = text.split("\n")
+    out: list[str] = []
+    bodies: list[tuple[str, str]] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        for m in HEREDOC.finditer(line):
+            delim, dash = m.group(3), m.group(1) == "-"
+            body: list[str] = []
+            while i < len(lines):
+                cand = lines[i].lstrip("\t") if dash else lines[i]
+                i += 1
+                if cand.strip() == delim:
+                    break
+                body.append(lines[i - 1])
+            bodies.append((line, "\n".join(body)))
+    return "\n".join(out), bodies
+
+
+def lex(text: str) -> list[str]:
+    text = text.replace("\\\n", " ")
+    lx = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>`\n")
+    lx.whitespace = " \t\r"
+    lx.commenters = ""
+    lx.whitespace_split = True
+    return list(lx)
+
+
+def is_separator(tok: str) -> bool:
+    return bool(tok) and all(c in ";&|()<>`\n" for c in tok) and any(c in SEPARATOR_CHARS for c in tok) \
+        and tok not in (">&", "<&", "&>", "&>>")
+
+
+def segments(tokens: list[str]) -> list[list[str]]:
+    segs: list[list[str]] = [[]]
+    for t in tokens:
+        if is_separator(t):
+            segs.append([])
+        else:
+            segs[-1].append(t)
+    return [s for s in segs if s]
+
+
+def base(tok: str) -> str:
+    return tok.rsplit("/", 1)[-1]
+
+
+def command_starts(seg: list[str]) -> list[int]:
+    """Indexes where a command word may start: after assignments, wrappers and their options."""
+    starts = []
+    for i, tok in enumerate(seg):
+        starts.append(i)
+        if not (ASSIGN.match(tok) or base(tok) in WRAPPERS or tok.startswith("-") or OPTION_VALUE.match(tok)):
+            break
+    for i, tok in enumerate(seg):  # `colab-gate run ... -- cmd`, `systemd-run -- cmd`
+        if tok == "--" and i + 1 < len(seg):
+            starts.append(i + 1)
+    return sorted(set(starts))
+
+
+def expand(tok: str, cwd: str) -> str | None:
+    if tok.startswith("~/") or tok == "~":
+        tok = HOME + tok[1:]
+    for v in ("${HOME}", "$HOME"):
+        if tok.startswith(v):
+            tok = HOME + tok[len(v):]
+    if "$" in tok:
+        return None  # unknown variable: cannot resolve
+    if not tok.startswith("/"):
+        tok = os.path.join(cwd, tok)
+    return os.path.normpath(tok)
+
+
+def path_variants(p: str) -> list[str]:
+    out = {p}
+    try:
+        out.add(os.path.realpath(p))
+    except OSError:
+        pass
+    if any(c in p for c in "*?["):
+        for g in glob.glob(p)[:200]:
+            out.add(os.path.normpath(g))
+            out.add(os.path.realpath(g))
+        out.add(os.path.normpath(re.split(r"[*?\[]", p, 1)[0]))
+    return list(out)
+
+
+def roots(patterns: list[str]) -> list[str]:
+    rs: set[str] = set()
+    for pat in patterns:
+        full = os.path.normpath(os.path.expanduser(pat))
+        rs.add(full)
+        for g in glob.glob(full):
+            rs.add(os.path.normpath(g))
+            rs.add(os.path.realpath(g))
+    return sorted(rs)
+
+
+def touches_root(p: str, rs: list[str]) -> str | None:
+    """A root that p is inside of, or contains (deleting an ancestor deletes the root)."""
+    for v in path_variants(p):
+        v = v.rstrip("/") or "/"
+        for r in rs:
+            if any(c in r for c in "*?[") and (fnmatch.fnmatch(v, r) or fnmatch.fnmatch(v, r + "/*")):
+                return r
+            if v == r or v.startswith(r + "/") or r.startswith(v.rstrip("/") + "/") or v == "/":
+                return r
+    return None
+
+
+def matches_db(p: str, dbs: list[str]) -> bool:
+    return any(fnmatch.fnmatch(v, d) for v in path_variants(p) for d in dbs)
+
+
+# --------------------------------------------------------------------------- checks
+# Each check gets (cfg, ctx, argv) where argv[0] is the command word, and returns a detail or None.
+
+def _colab_sub(argv: list[str]) -> str:
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-c", "--client-oauth-config", "--config", "--auth"):
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        return a
+    return ""
+
+
+def check_colab_stop(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    if base(argv[0]) != "colab":
+        return None
+    if "--all" in argv:
+        return "`colab ... --all` touches every runtime on the account"
+    if _colab_sub(argv) == "stop":
+        return "`colab stop` releases a Colab VM directly"
+    return None
+
+
+def check_colab_raw(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    word = base(argv[0])
+    if word not in INTERPRETERS | {"uv", "uvx", "pipx"} and "google-colab-cli" not in argv[0]:
+        return None
+    text = " ".join(argv)
+    if not re.search(r"colab_cli|google-colab-cli|colab-cli", text):
+        return None
+    if "stop" in argv or "--all" in argv or re.search(r"""['"]stop['"]|\bstop\b""", text):
+        return "colab-cli is called directly, behind the colab-guard"
+    return None
+
+
+def check_colab_gate_stop(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    if base(argv[0]) != "colab-gate":
+        return None
+    sub = next((a for a in argv[1:] if not a.startswith("-")), "")
+    if sub != "release":
+        return None
+    if "--all" in argv:
+        return "`colab-gate release --all` is never allowed"
+    if "--stop" in argv and "--user-confirmed" not in argv:
+        return "`colab-gate release --stop` without --user-confirmed"
+    return None
+
+
+SYSTEMCTL_VERBS = {"stop", "kill", "restart", "try-restart", "reload-or-restart", "try-reload-or-restart",
+                   "mask", "disable", "freeze", "clean"}
+
+
+def check_capped_systemctl(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    if base(argv[0]) != "systemctl":
+        return None
+    words = [a for a in argv[1:] if not a.startswith("-")]
+    if not words or words[0] not in SYSTEMCTL_VERBS:
+        return None
+    hit = [u for u in words[1:] if fnmatch.fnmatch(u, "capped*") or u.startswith("capped")]
+    return f"`systemctl {words[0]}` on {', '.join(hit)}" if hit else None
+
+
+def _proc_is_render(cfg: dict, pid: int) -> str | None:
+    d = PROC / str(pid)
+    try:
+        cg = (d / "cgroup").read_text()
+    except OSError:
+        cg = ""
+    m = re.search(r"(capped-[\w.@-]+)", cg)
+    if m:
+        return f"PID {pid} runs inside {m.group(1)}"
+    try:
+        cmd = (d / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+    except OSError:
+        return None
+    for rx in cfg["_render_re"]:
+        if rx.search(cmd):
+            return f"PID {pid} is a render process ({cmd[:120]})"
+    return None
+
+
+def _has_render_word(cfg: dict, s: str) -> bool:
+    low = s.lower()
+    return any(w in low for w in cfg.get("render_words", []))
+
+
+def _pid_lookup_targets_render(cfg: dict, ctx: Ctx) -> bool:
+    toks = lex_safe(ctx.full_text)
+    for seg in segments(toks):
+        for i, t in enumerate(seg):
+            if base(t) in ("pgrep", "pidof") and any(_has_render_word(cfg, a) for a in seg[i + 1:]
+                                                     if not a.startswith("-")):
+                return True
+    return False
+
+
+PKILL_VALUE_OPTS = {"-s", "--signal", "-g", "-G", "-P", "-t", "-u", "-U", "-F", "--ns", "--nslist", "--session",
+                    "--pgroup", "--group", "--parent", "--terminal", "--euid", "--uid", "--pidfile", "-o", "-y",
+                    "--older-than", "--younger-than", "--user"}
+
+
+def check_kill_render(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    word = base(argv[0])
+    if word == "kill":
+        pids: list[int] = []
+        opaque = False
+        i, seen_pid = 1, False
+        while i < len(argv):
+            a = argv[i]
+            if a in ("-s", "-n", "--signal"):
+                i += 2
+                seen_pid = True  # the signal is given; a later -N is a process group
+                continue
+            if a == "--":
+                seen_pid = True
+            elif re.fullmatch(r"-?\d+", a) and (seen_pid or not a.startswith("-")):
+                pids.append(int(a))
+                seen_pid = True
+            elif a.startswith("-") and not seen_pid:
+                seen_pid = True  # a signal such as -9 or -TERM; a later -N is a process group
+            elif a.startswith("%"):
+                pass  # a job of this shell
+            else:
+                opaque = True
+            i += 1
+        if any(p in (-1, 0) for p in pids):
+            return "`kill` with PID -1 or 0 signals every process you own"
+        for p in pids:
+            why = _proc_is_render(cfg, abs(p))
+            if why:
+                return why
+        if (opaque or not pids) and _pid_lookup_targets_render(cfg, ctx):
+            return "`kill` on PIDs looked up by a render name (pgrep/pidof)"
+        if any(a in ("$", "`") for a in argv[1:]) and _pid_lookup_targets_render(cfg, ctx):
+            return "`kill` on PIDs looked up by a render name (pgrep/pidof)"
+        return None
+    if word in ("pkill", "killall"):
+        pats, i = [], 1
+        while i < len(argv):
+            a = argv[i]
+            if a in PKILL_VALUE_OPTS:
+                i += 2
+                continue
+            if not a.startswith("-"):
+                pats.append(a)
+            i += 1
+        hit = [p for p in pats if _has_render_word(cfg, p)]
+        return f"`{word}` matching {', '.join(hit)}" if hit else None
+    return None
+
+
+def check_rm_protected(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    word = base(argv[0])
+    rs = roots(cfg["protected_roots"])
+    if word == "rm":
+        opts, targets, end = [], [], False
+        for a in argv[1:]:
+            if not end and a == "--":
+                end = True
+            elif not end and a.startswith("-") and len(a) > 1:
+                opts.append(a)
+            else:
+                targets.append(a)
+        recursive = any(o == "--recursive" or (not o.startswith("--") and re.search(r"[rR]", o)) for o in opts)
+        for t in targets:
+            p = expand(t, ctx.cwd)
+            if p is None:
+                continue
+            bulk = recursive or any(c in t for c in "*?[")
+            r = touches_root(p, rs)
+            if r and bulk:
+                return f"`rm {' '.join(opts)}` on {t} (protected: {r.replace(HOME, '~')})"
+        return None
+    if word == "find":
+        paths = []
+        for a in argv[1:]:
+            if a.startswith("-") or a in ("(", "!"):
+                break
+            paths.append(a)
+        rest = argv[1 + len(paths):]
+        deletes = "-delete" in rest or any(
+            rest[i] in ("-exec", "-execdir", "-ok") and i + 1 < len(rest) and base(rest[i + 1]) in ("rm", "shred")
+            for i in range(len(rest)))
+        if deletes:
+            for t in paths or ["."]:
+                p = expand(t, ctx.cwd)
+                r = p and touches_root(p, rs)
+                if r:
+                    return f"`find {t} ... -delete/-exec rm` (protected: {r.replace(HOME, '~')})"
+    return None
+
+
+def check_drive_delete(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    if base(argv[0]) != "rclone":
+        return None
+    sub = next((a for a in argv[1:] if not a.startswith("-")), "")
+    if sub in ("purge", "delete", "deletefile", "rmdirs", "rmdir", "cleanup"):
+        return f"`rclone {sub}` deletes from a remote"
+    return None
+
+
+def check_t3_state_db(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    dbs = [os.path.normpath(os.path.expanduser(d)) for d in cfg["t3_state_db"]]
+    word = base(argv[0])
+
+    def is_db(tok: str) -> bool:
+        tok = tok.split("=", 1)[1] if tok.startswith(("of=", "if=")) else tok
+        if tok.startswith("file:"):
+            tok = tok[5:].split("?", 1)[0]
+        p = expand(tok, ctx.cwd)
+        return bool(p) and matches_db(p, dbs)
+
+    # Redirections onto the database, whatever the command.
+    for i, t in enumerate(argv[:-1]):
+        if t in (">", ">>", ">|", "&>", "&>>") and is_db(argv[i + 1]):
+            return "a shell redirection writes onto T3 Code's state database"
+    hits = [a for a in argv[1:] if not a.startswith("-") and is_db(a)]
+    if word in SQLITE_CLIENTS and hits:
+        ro = "-readonly" in argv or any("mode=ro" in a or "immutable=1" in a for a in argv)
+        if not ro or word == "sqlite-utils":
+            return f"`{word}` opens {hits[0]} read-write"
+    if word in ("rm", "mv", "truncate", "shred", "tee", "unlink") and hits:
+        return f"`{word}` on {hits[0]}"
+    if word in ("cp", "rsync", "install", "ln", "dd") and argv[1:]:
+        dest = [a for a in argv[1:] if not a.startswith("-") or a.startswith("of=")]
+        if word == "dd":
+            dest = [a for a in argv[1:] if a.startswith("of=")]
+        if dest and is_db(dest[-1]):
+            return f"`{word}` overwrites {dest[-1]}"
+    if word in INTERPRETERS:
+        code = " ".join(argv[1:])
+        code += " " + " ".join(b for line, b in ctx.bodies if argv[0] in line)
+        if re.search(r"\.t3/userdata/(state|statev2|server-owner)\.sqlite", code) and SQL_WRITE.search(code):
+            return f"inline {word} code writes to T3 Code's state database"
+    return None
+
+
+CHECKS = {
+    "colab_stop": check_colab_stop, "colab_raw": check_colab_raw, "colab_gate_stop": check_colab_gate_stop,
+    "capped_systemctl": check_capped_systemctl, "kill_render": check_kill_render, "rm_protected": check_rm_protected,
+    "drive_delete": check_drive_delete, "t3_state_db": check_t3_state_db,
+}
+
+
+# --------------------------------------------------------------------------- evaluation
+
+def lex_safe(text: str) -> list[str]:
+    try:
+        return lex(text)
+    except ValueError:
+        return []
+
+
+def evaluate(cfg: dict, command: str, cwd: str, inherited: set[str] | None = None, depth: int = 0) -> Block | None:
+    """Return the first rule the command breaks, or None."""
+    if depth > 4 or not command.strip():
+        return None
+    text, bodies = strip_heredocs(command)
+    tokens = lex(text)  # ValueError (unbalanced quotes) propagates: the shell would refuse it too
+    ctx = Ctx(cwd=cwd, overrides=set(inherited or ()), bodies=bodies, full_text=text)
+    for seg in segments(tokens):
+        seg_over = set(ctx.overrides)
+        for tok in seg:
+            if not ASSIGN.match(tok):
+                break
+            name, val = tok.split("=", 1)
+            if name == cfg.get("override_env", "AGENT_GUARD_CONFIRMED"):
+                seg_over |= {v.strip() for v in val.split(",") if v.strip()}
+        if seg and base(seg[0]) in ("cd", "pushd") and len(seg) > 1:
+            nxt = expand(seg[1], ctx.cwd)
+            if nxt:
+                ctx.cwd = nxt
+            continue
+        for start in command_starts(seg):
+            argv = seg[start:]
+            if not argv:
+                continue
+            word = base(argv[0])
+            # Shell strings run as commands: bash -c '...', eval '...'.
+            if word in SHELLS:
+                for j, a in enumerate(argv[1:], 1):
+                    if a.startswith("-") and not a.startswith("--") and "c" in a and j + 1 < len(argv):
+                        b = evaluate(cfg, argv[j + 1], ctx.cwd, seg_over, depth + 1)
+                        if b:
+                            return b
+                        break
+                for line, body in bodies:  # bash <<EOF ... EOF
+                    if argv[0] in line:
+                        b = evaluate(cfg, body, ctx.cwd, seg_over, depth + 1)
+                        if b:
+                            return b
+            if word == "eval":
+                b = evaluate(cfg, " ".join(argv[1:]), ctx.cwd, seg_over, depth + 1)
+                if b:
+                    return b
+            for rule in cfg["_rules"]:
+                detail = CHECKS[rule.check](cfg, ctx, argv)
+                if not detail:
+                    continue
+                if rule.overridable and rule.id in seg_over:
+                    log("overridden", rule=rule.id, detail=detail, command=command[:300])
+                    continue
+                return Block(rule, detail)
+    return None
+
+
+def message(cfg: dict, b: Block) -> str:
+    env = cfg.get("override_env", "AGENT_GUARD_CONFIRMED")
+    lines = [f"[agent-guard] BLOCKED ({b.rule.id}): {b.detail}.",
+             f"  Why: {b.rule.why}",
+             f"  Instead: {b.rule.instead}"]
+    if b.rule.overridable:
+        lines.append(f"  Override: only after Elhaam explicitly says yes to this exact action in the conversation,"
+                     f" prefix the command with {env}={b.rule.id}. Do not retry or work around this otherwise.")
+    else:
+        lines.append("  This rule has no override. Do not retry or work around it.")
+    return "\n".join(lines)
+
+
+def delegated(cfg: dict, command: str, cwd: str) -> tuple[str, str] | None:
+    """Ask an owning tool to classify the command. Returns (id, its stderr) when it refuses."""
+    for d in cfg.get("delegated", []):
+        low = command.lower()
+        if not any(w in low for w in d.get("prefilter", [])):
+            continue
+        exe = shutil.which(d["argv"][0])
+        if not exe:
+            continue
+        try:
+            res = subprocess.run([exe, *d["argv"][1:], command], cwd=cwd if os.path.isdir(cwd) else None,
+                                 capture_output=True, text=True, timeout=d.get("timeout_s", 5))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log("delegate_error", rule=d["id"], error=repr(exc))
+            continue
+        if res.returncode == d.get("block_exit", 3):
+            return d["id"], res.stderr.strip()
+        if res.returncode != 0:
+            log("delegate_error", rule=d["id"], rc=res.returncode, stderr=res.stderr[:300])
+    return None
+
+
+def run_check(command: str, cwd: str, source: str) -> int:
+    cfg = load_config()
+    b = evaluate(cfg, command, cwd)
+    if not b:
+        d = delegated(cfg, command, cwd)
+        if d:
+            log("blocked", rule=d[0], source=source, cwd=cwd, command=command[:300])
+            print(f"[agent-guard] BLOCKED ({d[0]}):\n{d[1]}", file=sys.stderr)
+            return 2
+        return 0
+    log("blocked", rule=b.rule.id, detail=b.detail, source=source, cwd=cwd, command=command[:300])
+    print(message(cfg, b), file=sys.stderr)
+    return 2
+
+
+def command_from_payload(data: dict) -> tuple[str | None, str]:
+    ti = data.get("tool_input") or data.get("input") or data.get("args") or {}
+    cmd = None
+    if isinstance(ti, dict):
+        cmd = ti.get("command", ti.get("cmd"))
+    elif isinstance(ti, (str, list)):
+        cmd = ti
+    if isinstance(cmd, list):
+        cmd = shlex.join(str(c) for c in cmd)
+    cwd = data.get("cwd") or (ti.get("workdir") if isinstance(ti, dict) else None) or os.getcwd()
+    return (cmd if isinstance(cmd, str) else None), str(cwd)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="agent-guard", description=__doc__.split("\n")[0])
+    p.add_argument("--version", action="version", version=VERSION)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check", help="check one shell command; exit 2 and explain on stderr if blocked")
+    c.add_argument("--cwd", default=os.getcwd())
+    c.add_argument("--stdin", action="store_true", help="read the command from stdin")
+    c.add_argument("command", nargs=argparse.REMAINDER)
+    h = sub.add_parser("hook", help="PreToolUse adapter: read the host's JSON payload on stdin")
+    h.add_argument("--host", default="claude", help="claude, codex, opencode or pi (for the log)")
+    sub.add_parser("rules", help="list the rules")
+    a = p.parse_args(argv)
+
+    if a.cmd == "rules":
+        cfg = load_config()
+        for r in cfg["_rules"]:
+            print(f"{r.id}\t{'overridable' if r.overridable else 'no override'}\t{r.why}")
+        return 0
+    if a.cmd == "check":
+        parts = a.command[1:] if a.command[:1] == ["--"] else a.command
+        command = sys.stdin.read() if a.stdin else " ".join(parts)
+        if not command.strip():
+            p.error("give a command after --, or --stdin")
+        try:
+            return run_check(command, a.cwd, "cli")
+        except ValueError as exc:
+            print(f"[agent-guard] could not parse the command: {exc}", file=sys.stderr)
+            return 1
+    # hook: never fail closed on our own bugs.
+    try:
+        raw = sys.stdin.read()
+        data = json.loads(raw) if raw.strip() else {}
+        command, cwd = command_from_payload(data)
+        if not command:
+            return 0
+        return run_check(command, cwd, a.host)
+    except Exception as exc:  # noqa: BLE001
+        log("error", host=a.host, error=repr(exc))
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

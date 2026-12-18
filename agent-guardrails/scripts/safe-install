@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# safe-install: swap a binary or script into place atomically, then prove the swap happened.
+#
+#   safe-install [--link] [--marker STR] [--check ARG]... [--mode 755] SRC DEST
+#
+#   (default)    copy SRC to a temp file next to DEST, chmod, rename over DEST (atomic, no prompt)
+#   --link       make DEST a symlink to SRC (temp link + rename), for installs that track a checkout
+#   --marker S   DEST must contain S (for example a guard's name), checked before and after the swap
+#   --check A    run DEST with these args after the swap (e.g. --check --version); must exit 0.
+#                Repeat --check to pass several args. Run SRC with them before the swap too.
+#
+# Prints "verified: DEST ..." and exits 0 only when DEST resolves to SRC's content (sha256), the
+# marker is present and the check passed. Otherwise prints FAILED on stderr, puts the old DEST back,
+# and exits 1. Never prompts: it calls the mv/cp/ln binaries directly, so shell aliases such as
+# `mv -i` cannot leave the old binary in place.
+set -euo pipefail
+
+link=0 marker="" mode=755
+check=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --link) link=1 ;;
+    --marker) marker="$2"; shift ;;
+    --check) check+=("$2"); shift ;;
+    --mode) mode="$2"; shift ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "safe-install: unknown option $1" >&2; exit 2 ;;
+    *) break ;;
+  esac
+  shift
+done
+[ $# -eq 2 ] || { echo "usage: safe-install [--link] [--marker STR] [--check ARG]... SRC DEST" >&2; exit 2; }
+src=$(realpath -e -- "$1") || { echo "safe-install: FAILED: source $1 does not exist" >&2; exit 1; }
+dest=$2
+dir=$(dirname -- "$dest")
+[ -d "$dir" ] || { echo "safe-install: FAILED: $dir is not a directory" >&2; exit 1; }
+
+fail() { echo "safe-install: FAILED: $*" >&2; exit 1; }
+sha() { sha256sum -- "$1" | cut -d' ' -f1; }
+want=$(sha "$src")
+
+# 1. Verify the source before touching DEST.
+if [ -n "$marker" ] && ! /usr/bin/grep -qF -- "$marker" "$src"; then
+  fail "marker '$marker' not found in $src; $dest left unchanged"
+fi
+if [ ${#check[@]} -gt 0 ] && ! "$src" "${check[@]}" >/dev/null 2>&1; then
+  fail "'$src ${check[*]}' did not exit 0; $dest left unchanged"
+fi
+
+# 2. Stage next to DEST (same filesystem), keep a backup of the current DEST, rename into place.
+tmp="$dir/.safe-install.$$.$(basename -- "$dest")"
+backup=""
+if [ -e "$dest" ] || [ -L "$dest" ]; then
+  backup="$dir/.safe-install.$$.backup.$(basename -- "$dest")"
+  /bin/cp -P --preserve=mode,timestamps -- "$dest" "$backup"
+fi
+cleanup() { /bin/rm -f -- "$tmp"; [ -n "$backup" ] && /bin/rm -f -- "$backup"; return 0; }
+trap cleanup EXIT
+if [ "$link" = 1 ]; then
+  /bin/ln -sfn -- "$src" "$tmp"
+else
+  /bin/cp -- "$src" "$tmp"
+  /bin/chmod "$mode" -- "$tmp"
+fi
+/bin/mv -fT -- "$tmp" "$dest"
+
+# 3. Verify what is now at DEST; restore the backup if anything is off.
+restore() {
+  if [ -n "$backup" ]; then /bin/mv -fT -- "$backup" "$dest"; backup=""; fi
+  fail "$* (previous $dest restored)"
+}
+got=$(sha "$(realpath -e -- "$dest")") || restore "$dest does not resolve after the swap"
+[ "$got" = "$want" ] || restore "$dest checksum $got != source $want"
+if [ "$link" = 1 ] && [ "$(realpath -- "$dest")" != "$src" ]; then restore "$dest does not link to $src"; fi
+[ -x "$dest" ] || restore "$dest is not executable"
+if [ -n "$marker" ] && ! /usr/bin/grep -qF -- "$marker" "$dest"; then restore "marker '$marker' missing at $dest"; fi
+if [ ${#check[@]} -gt 0 ] && ! "$dest" "${check[@]}" >/dev/null 2>&1; then restore "'$dest ${check[*]}' did not exit 0"; fi
+echo "verified: $dest -> $src (sha256 ${want:0:12}${marker:+, marker ok}${check[*]:+, check ok})"

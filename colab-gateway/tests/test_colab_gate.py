@@ -31,6 +31,9 @@ class GateTest(unittest.TestCase):
         self.env = dict(os.environ, COLAB_GATE_STATE_DIR=str(self.tmp / "state"), COLAB_GATE_CONFIG=str(self.cfg),
                         COLAB_GATE_COLAB_BIN=str(fake), COLAB_GATE_COLAB_SESSIONS=str(self.sessions),
                         FAKE_COLAB_WORLD=str(self.world))
+        for key in ("T3CODE_THREAD_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+            self.env.pop(key, None)
+        self.env["COLAB_GATE_OWNER"] = "thread-a"
         self.set_world(assignments=[], gpu_cap=99, unavailable=[], balance=2000.0, rate=0.0)
 
     def set_world(self, **kw: object) -> None:
@@ -199,6 +202,40 @@ class GateTest(unittest.TestCase):
         out = json.loads(self.gate("acquire", "--job", "x", "--gpu-order", "L4", "--timeout", "10", "--json").stdout)
         self.assertEqual(out["session"], "old")
         self.assertEqual(self.w().get("posts", []), [])
+
+    def test_release_is_refused_for_another_owners_lease(self) -> None:
+        out = json.loads(self.gate("acquire", "--job", "render-a", "--gpu-order", "L4", "--timeout", "15", "--json").stdout)
+        self.assertEqual(self.status()["runtimes"][0]["owner"], "thread-a")
+        other = dict(self.env, COLAB_GATE_OWNER="thread-b")
+        as_b = lambda *a: subprocess.run([sys.executable, str(GATE), *a], env=other, text=True, capture_output=True, timeout=30)
+        for args in (["--lease", out["lease"]], ["-s", out["session"]], ["-s", out["session"], "--stop"]):
+            r = as_b("release", *args)
+            self.assertEqual(r.returncode, 3, args)
+            self.assertIn("belongs to another thread", r.stderr)
+        self.assertEqual(self.status()["runtimes"][0]["lease"], out["lease"], "lease untouched")
+        self.assertEqual(len(self.w()["assignments"]), 1, "nothing stopped")
+        self.assertIn("release_not_owner", self.gate("log").stdout)
+        # Elhaam's explicit yes lets another thread return it to the pool; the owner always can.
+        self.assertEqual(as_b("release", "--lease", out["lease"], "--user-confirmed").returncode, 0)
+        out2 = json.loads(self.gate("acquire", "--job", "render-a2", "--gpu-order", "L4", "--timeout", "15", "--json").stdout)
+        self.assertEqual(self.gate("release", "--lease", out2["lease"]).returncode, 0)
+
+    def test_legacy_lease_without_owner_can_still_be_returned(self) -> None:
+        anon = {k: v for k, v in self.env.items() if k != "COLAB_GATE_OWNER"}
+        r = subprocess.run([sys.executable, str(GATE), "acquire", "--job", "old", "--gpu-order", "L4", "--timeout", "15",
+                            "--json"], env=anon, text=True, capture_output=True, timeout=30)
+        out = json.loads(r.stdout)
+        self.assertIsNone(self.status()["runtimes"][0]["owner"])
+        self.assertEqual(self.gate("release", "--lease", out["lease"]).returncode, 0)
+
+    def test_bulk_release_is_always_refused(self) -> None:
+        self.gate("acquire", "--job", "x", "--gpu-order", "L4", "--timeout", "15", "--json")
+        for extra in ([], ["--user-confirmed"], ["--stop", "--user-confirmed"]):
+            r = self.gate("release", "--all", *extra)
+            self.assertEqual(r.returncode, 3, extra)
+            self.assertIn("no bulk release", r.stderr)
+        self.assertEqual(len(self.w()["assignments"]), 1)
+        self.assertEqual(self.status()["runtimes"][0]["state"], "leased")
 
     def test_colab_guard_blocks_stop_and_run_and_passes_the_rest(self) -> None:
         guard = HERE.parent / "scripts" / "colab-guard"
