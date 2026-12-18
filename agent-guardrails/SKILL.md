@@ -46,4 +46,4 @@ Edit `rules.json`. A new kind of check needs a function in `scripts/agent-guard`
 
 ## Install
 
-`agent-guardrails/install.sh` links `agent-guard` and `safe-install` into `~/.local/bin`, links the pi extension, and registers the hooks in `~/.claude/settings.json` and `~/.codex/hooks.json` (T3's `~/.codex-elhaam/hooks.json` links there). OpenCode's plugin is committed in dotfiles at `.config/opencode/plugins/agent-guard.ts`. `install.sh --check` reports without changing anything. Hosts load hooks at session start, so sessions that are already open are not covered until they restart.
+`agent-guardrails/install.sh` links `agent-guard` and `safe-install` into `~/.local/bin`, links the pi extension, and registers the hooks in `~/.claude/settings.json` (Bash and Monitor, which also runs shell commands) and `~/.codex/hooks.json` (T3's `~/.codex-elhaam/hooks.json` links there). OpenCode's plugin is committed in dotfiles at `.config/opencode/plugins/agent-guard.ts`. `install.sh --check` reports without changing anything. Hosts load hooks at session start, so sessions that are already open are not covered until they restart.

@@ -18,7 +18,7 @@ import json, os, sys
 check_only, guard = sys.argv[1] == "1", sys.argv[2]
 hook = {"type": "command", "command": f"{guard} hook --host HOST", "timeout": 10}
 targets = [
-    (os.path.expanduser("~/.claude/settings.json"), "Bash", "claude", "hooks"),
+    (os.path.expanduser("~/.claude/settings.json"), "Bash|Monitor", "claude", "hooks"),
     (os.path.expanduser("~/.codex/hooks.json"), ".*", "codex", "hooks"),
 ]
 for path, matcher, host, key in targets:
@@ -26,11 +26,15 @@ for path, matcher, host, key in targets:
     data = json.load(open(real)) if os.path.exists(real) else {}
     pre = data.setdefault(key, {}).setdefault("PreToolUse", [])
     cmd = hook["command"].replace("HOST", host)
-    present = any(h.get("command") == cmd for e in pre for h in e.get("hooks", []))
-    print(f"{host}: hook {'present' if present else 'missing'} in {path}")
-    if present or check_only:
+    entry = next((e for e in pre if any(h.get("command") == cmd for h in e.get("hooks", []))), None)
+    current = entry is not None and entry.get("matcher") == matcher
+    print(f"{host}: hook {'present' if current else 'stale' if entry else 'missing'} in {path}")
+    if current or check_only:
         continue
-    pre.append({"matcher": matcher, "hooks": [dict(hook, command=cmd)]})
+    if entry:
+        entry["matcher"] = matcher
+    else:
+        pre.append({"matcher": matcher, "hooks": [dict(hook, command=cmd)]})
     tmp = real + ".agent-guard.tmp"
     with open(tmp, "w") as fh:
         json.dump(data, fh, indent=2)
@@ -54,7 +58,7 @@ import json, os, sys
 check_only, guard = sys.argv[1] == "1", sys.argv[2]
 hook = {"type": "command", "command": f"{guard} hook --host HOST", "timeout": 10}
 targets = [
-    (os.path.expanduser("~/.claude/settings.json"), "Bash", "claude", "hooks"),
+    (os.path.expanduser("~/.claude/settings.json"), "Bash|Monitor", "claude", "hooks"),
     (os.path.expanduser("~/.codex/hooks.json"), ".*", "codex", "hooks"),
 ]
 for path, matcher, host, key in targets:
@@ -62,11 +66,15 @@ for path, matcher, host, key in targets:
     data = json.load(open(real)) if os.path.exists(real) else {}
     pre = data.setdefault(key, {}).setdefault("PreToolUse", [])
     cmd = hook["command"].replace("HOST", host)
-    present = any(h.get("command") == cmd for e in pre for h in e.get("hooks", []))
-    print(f"{host}: hook {'present' if present else 'missing'} in {path}")
-    if present or check_only:
+    entry = next((e for e in pre if any(h.get("command") == cmd for h in e.get("hooks", []))), None)
+    current = entry is not None and entry.get("matcher") == matcher
+    print(f"{host}: hook {'present' if current else 'stale' if entry else 'missing'} in {path}")
+    if current or check_only:
         continue
-    pre.append({"matcher": matcher, "hooks": [dict(hook, command=cmd)]})
+    if entry:
+        entry["matcher"] = matcher
+    else:
+        pre.append({"matcher": matcher, "hooks": [dict(hook, command=cmd)]})
     tmp = real + ".agent-guard.tmp"
     with open(tmp, "w") as fh:
         json.dump(data, fh, indent=2)
