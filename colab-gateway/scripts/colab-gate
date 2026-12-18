@@ -30,7 +30,9 @@ VERSION = "1.0.0"
 HOME = Path.home()
 STATE_DIR = Path(os.environ.get("COLAB_GATE_STATE_DIR", HOME / ".local/state/colab-gate"))
 CONFIG_PATH = Path(os.environ.get("COLAB_GATE_CONFIG", HOME / ".config/colab-gate/config.json"))
-COLAB_BIN = os.environ.get("COLAB_GATE_COLAB_BIN", str(HOME / ".local/bin/colab"))
+# The real colab-cli binary. ~/.local/bin/colab is the guard wrapper (colab-guard), so never call it from here.
+_REAL_COLAB = HOME / ".local/share/uv/tools/google-colab-cli/bin/colab"
+COLAB_BIN = os.environ.get("COLAB_GATE_COLAB_BIN") or str(_REAL_COLAB if _REAL_COLAB.exists() else HOME / ".local/bin/colab")
 COLAB_SESSIONS = Path(os.environ.get("COLAB_GATE_COLAB_SESSIONS", HOME / ".config/colab-cli/sessions.json"))
 
 STATE_PATH = STATE_DIR / "state.json"
@@ -41,7 +43,8 @@ EVENTS_PATH = STATE_DIR / "events.jsonl"
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
-EXIT_TEMPFAIL = 75  # still queued / nothing free right now; call again with --ticket
+EXIT_TEMPFAIL = 75
+EXIT_REFUSED = 3  # release refused by the guard (work active/queued, or a G4 without --user-confirmed)  # still queued / nothing free right now; call again with --ticket
 
 GPU_TYPES = ("G4", "L4", "T4", "A100", "H100")
 
@@ -56,9 +59,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "max_gpus": 0,
     # Aggressive mode: keep freed runtimes warm for the next job.
     "warm_hold": True,
-    # Stop a warm runtime after this many idle hours (0 = never). Colab ends
-    # every VM at its own max lifetime (24h on Pro+) regardless.
-    "warm_max_idle_hours": 0,
+    # Local-time window (PKT) when every runtime is held no matter what.
+    # Outside it only non-G4 runtimes may be stopped, and only when idle for
+    # outside_window_idle_minutes with no render work active or queued.
+    # A G4 is never released automatically, inside or outside the window.
+    "hold_window": "13:00-05:00",
+    "outside_window_idle_minutes": 60,
+    # Command-line patterns that mean render work is active on this machine.
+    "render_patterns": [
+        "vstore\\.py\\s+render", "render[\\w-]*\\.(py|mjs|sh)", "remotion", "\\bffmpeg\\b",
+        "proto_fanout\\.py", "colab_batch", "capped\\.sh", "\\bblender\\b", "colab(-gate)?\\s+(exec|run|upload|download)",
+    ],
+    # GPU types that can only be released with --user-confirmed.
+    "confirm_release": ["G4"],
     # Send a trivial execution to warm (idle) runtimes this often so Colab's
     # idle reaper does not reclaim them. Colab does not publish the timeout.
     "keepalive_minutes": 20,
@@ -138,6 +151,34 @@ def pid_alive(pid: int | None) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def in_hold_window(ts: float | None = None) -> bool:
+    spec = CFG.get("hold_window") or ""
+    if not spec:
+        return False
+    a, b = [dt.time.fromisoformat(x.strip()) for x in spec.split("-")]
+    t = dt.datetime.fromtimestamp(ts or now()).time()
+    return (a <= t < b) if a < b else (t >= a or t < b)
+
+
+def render_activity() -> list[str]:
+    """Local processes that look like render work (deterministic /proc scan)."""
+    pats = [re.compile(p) for p in CFG["render_patterns"]]
+    me, parent = os.getpid(), os.getppid()
+    hits = []
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit() or int(p.name) in (me, parent):
+            continue
+        try:
+            cmd = (p / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+        except Exception:  # noqa: BLE001
+            continue
+        if not cmd or "colab-gate" in cmd.split(" ")[0] or "colab-guard" in cmd:
+            continue
+        if any(x.search(cmd) for x in pats):
+            hits.append(f"{p.name}: {cmd[:140]}")
+    return hits
 
 
 # --------------------------------------------------------------------------- logging
@@ -542,6 +583,44 @@ def eta_s(st: dict[str, Any], ticket: dict[str, Any]) -> tuple[float, str]:
     return base, why
 
 
+# --------------------------------------------------------------------------- release guard
+
+# Measured on this account, Dec 8-19 2026 (colab.log): time from first request to a grant.
+WAIT_STATS = {"G4": "median 5.7 min, p90 18 min, worst 26 min", "L4": "median 3.2 min, p90 18 min, worst 35 min",
+              "T4": "median 2.1 min, p90 4 min"}
+RATE_CU_H = {"G4": 12.35, "L4": 2.73, "T4": 1.32, "NONE": 0.26}
+
+
+def release_blockers(st: dict[str, Any], rt: dict[str, Any], *, exclude_lease: str | None = None,
+                     ignore_window: bool = False) -> list[str]:
+    """Reasons this runtime must not be stopped right now (empty = may stop)."""
+    why = []
+    waiting = [t for t in st["tickets"] if accepts(t, rt)]
+    if waiting:
+        why.append("queued jobs want it: " + ", ".join(f"{t['id']} {t['job']}" for t in waiting))
+    others = [l for lid, l in st["leases"].items() if lid != exclude_lease]
+    if others:
+        why.append("other jobs hold Colab leases: " + ", ".join(f"{l['id']} {l['job']}" for l in others))
+    if in_hold_window() and not ignore_window:
+        why.append(f"inside the hold window {CFG['hold_window']}")
+    act = render_activity()
+    if act:
+        why.append(f"render work is running on this machine ({len(act)} processes, e.g. {act[0]})")
+    return why
+
+
+def impact_text(st: dict[str, Any], rt: dict[str, Any]) -> str:
+    accel = rt["accel"]
+    waiting = [t for t in st["tickets"] if accepts(t, rt)]
+    bo = st["backoff"].get("412")
+    cap = f"Colab is currently refusing a GPU with {bo['gpus_live']} live (412)" if bo and bo["until"] > now() else \
+        f"the account's GPU cap moves (it allowed 4-5 on Dec 12 and 1 on Dec 19); {gpus_live(st)} GPU(s) live now"
+    jobs = ", ".join(t["job"] for t in waiting) or "none queued right now, but any render that starts next"
+    return (f"Releasing {rt['session']} ({accel}) saves about {RATE_CU_H.get(accel, 0):.2f} CU/h. "
+            f"Getting a {accel} back took {WAIT_STATS.get(accel, 'unknown')} on this account, and {cap}. "
+            f"Jobs that would wait or fall back to CPU: {jobs}.")
+
+
 # --------------------------------------------------------------------------- leases
 
 def new_lease(st: dict[str, Any], ticket: dict[str, Any], mode_: str, pid: int | None) -> dict[str, Any]:
@@ -573,8 +652,7 @@ def finish_lease(st: dict[str, Any], lid: str, *, stop: bool, reason: str) -> st
     if not rt:
         return None
     rt.update(state="warm", lease=None, last_used=now(), last_keepalive=now())
-    wanted = any(accepts(t, rt) and not t.get("grant") for t in st["tickets"])
-    if stop or (mode(st) == "conservative" and not wanted):
+    if stop:  # the caller has already passed the release guard
         rt["state"] = "stopping"
         return rt["session"]
     hand_out_warm(st)
@@ -686,22 +764,63 @@ def resolve_lease(st: dict[str, Any], lease: str | None, session: str | None) ->
 
 
 def cmd_release(a: argparse.Namespace) -> int:
+    """Return a lease to the pool. Stopping a runtime goes through the release guard."""
     refresh_usage()
+    refresh_observed()
     with locked_state() as st:
         lid = resolve_lease(st, a.lease, a.session)
-        if lid is None:
-            if a.session and a.session in st["runtimes"]:
-                eprint(f"[colab-gate] {a.session} has no active lease (state {st['runtimes'][a.session]['state']}); nothing to do")
+        session = st["leases"][lid]["session"] if lid else a.session
+        if session and session not in st["runtimes"]:
+            hit = next((x for x in st["observed"]["assignments"] if x["name"] == session), None)
+            if hit is None:
+                eprint(f"[colab-gate] {session} is not a live runtime on this account; nothing to release")
+                return EXIT_USAGE
+            # A runtime created outside the gateway: take it into the pool instead of stopping it.
+            st["runtimes"][session] = {"session": session, "endpoint": hit["endpoint"], "accel": hit["accel"],
+                                       "cls": "cpu" if hit["accel"] == "NONE" else "gpu", "origin": "adopted",
+                                       "state": "warm", "lease": None, "created": now(), "last_used": now(),
+                                       "last_keepalive": now()}
+            log("runtime_adopted", session=session, accel=hit["accel"], via="release")
+            hand_out_warm(st)
+            if not a.stop:
+                print(f"{session} ({hit['accel']}) is now in the gateway pool and stays warm for the next job")
                 return EXIT_OK
-            eprint("[colab-gate] no such lease. The gateway never stops runtimes it does not manage; "
-                   "use `colab-gate adopt` to hand one over.")
+        if not session:
+            eprint("[colab-gate] give --lease or -s/--session")
             return EXIT_USAGE
-        to_stop = finish_lease(st, lid, stop=a.stop, reason="stop" if a.stop else "released")
+        rt = st["runtimes"][session]
+        if a.stop:
+            blockers = release_blockers(st, rt, exclude_lease=lid)
+            need_confirm = rt["accel"] in CFG["confirm_release"]
+            if (need_confirm or blockers) and not a.user_confirmed:
+                msg = impact_text(st, rt)
+                reasons = (["it is a " + rt["accel"] + ", which is only released when Elhaam confirms"] if need_confirm else []) + blockers
+                log("release_refused", "warn", session=session, accel=rt["accel"], lease=lid, reasons=reasons)
+                if lid:
+                    finish_lease(st, lid, stop=False, reason="stop refused; kept warm")
+                eprint("[colab-gate] REFUSED: not stopping " + session + ".\n  Why: " + "; ".join(reasons) +
+                       "\n  What stopping would do: " + msg +
+                       "\n  The runtime stays in the pool, warm for the next job. Do not retry or work around this."
+                       "\n  Only if Elhaam explicitly says to release it: colab-gate release -s " + session +
+                       " --stop --user-confirmed")
+                return EXIT_REFUSED
+            log("release_confirmed", "warn", session=session, accel=rt["accel"], user_confirmed=a.user_confirmed,
+                blockers=blockers or None)
+            if lid:
+                finish_lease(st, lid, stop=True, reason="stop (user confirmed)" if a.user_confirmed else "stop")
+            rt["state"] = "stopping"
+            to_stop = session
+        else:
+            if not lid:
+                print(f"{session} has no active lease; it is {rt['state']} in the pool")
+                return EXIT_OK
+            finish_lease(st, lid, stop=False, reason="released")
+            to_stop = None
     if to_stop:
-        stop_runtime(to_stop, "release --stop" if a.stop else "conservative mode")
-        print(f"released {lid}; stopped {to_stop}")
+        stop_runtime(to_stop, "release --stop" + (" --user-confirmed" if a.user_confirmed else ""))
+        print(f"stopped {to_stop}")
     else:
-        print(f"released {lid}; runtime kept for the next queued job")
+        print(f"released {lid}; {session} stays warm for the next queued job")
     return EXIT_OK
 
 
@@ -753,9 +872,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         rc = proc.wait()
     finally:
         with locked_state() as st:
-            to_stop = finish_lease(st, lid, stop=a.stop_after, reason=f"run exited rc={proc.returncode}")
-        if to_stop:
-            stop_runtime(to_stop, "run --stop-after" if a.stop_after else "conservative mode")
+            finish_lease(st, lid, stop=False, reason=f"run exited rc={proc.returncode}")
     return rc
 
 
@@ -801,15 +918,11 @@ def cmd_tick(a: argparse.Namespace) -> int:
                 continue
             if l["mode"] == "run":
                 if not pid_alive(l.get("pid")):
-                    s = finish_lease(st, lid, stop=False, reason="run process died")
-                    if s:
-                        to_stop.append((s, "conservative mode"))
+                    finish_lease(st, lid, stop=False, reason="run process died")
                 continue
             last = max(l["renewed"], l["acquired"], colab_session_activity(l["session"]) or 0)
             if now() - last > idle_lim and not local_process_uses(l["session"]):
-                s = finish_lease(st, lid, stop=False, reason=f"idle {mins(now() - last)}")
-                if s:
-                    to_stop.append((s, "conservative mode"))
+                finish_lease(st, lid, stop=False, reason=f"idle {mins(now() - last)}")
         for name, rt in list(st["runtimes"].items()):
             if rt["state"] == "granted" and now() - rt.get("granted_at", now()) > CFG["grant_claim_minutes"] * 60:
                 for t in st["tickets"]:
@@ -819,14 +932,24 @@ def cmd_tick(a: argparse.Namespace) -> int:
                 log("grant_unclaimed", "warn", session=name, ticket=rt.pop("granted_to", None))
             if rt["state"] != "warm":
                 continue
-            wanted = any(accepts(t, rt) and not t.get("grant") for t in st["tickets"])
             idle = now() - rt.get("last_used", now())
-            if m == "conservative" and not wanted:
+            may_stop = False
+            if rt["accel"] in CFG["confirm_release"]:
+                if m == "conservative" and now() - st.get("_g4_floor_warned", 0) > 3600:
+                    st["_g4_floor_warned"] = now()
+                    log("g4_held_below_floor", "warn", session=name, balance=st["usage"].get("balance"),
+                        note="G4 is only released when Elhaam confirms: colab-gate release -s NAME --stop --user-confirmed")
+            elif m == "conservative" or (not in_hold_window() and idle > CFG["outside_window_idle_minutes"] * 60):
+                blockers = release_blockers(st, rt, ignore_window=(m == "conservative"))
+                may_stop = not blockers
+                if blockers and now() - rt.get("_held_logged", 0) > 1800:
+                    rt["_held_logged"] = now()
+                    log("auto_release_skipped", session=name, accel=rt["accel"], reasons=blockers)
+            if may_stop:
                 rt["state"] = "stopping"
-                to_stop.append((name, f"conservative mode (balance {st['usage'].get('balance')} <= {CFG['cu_floor']})"))
-            elif CFG["warm_max_idle_hours"] and idle > CFG["warm_max_idle_hours"] * 3600 and not wanted:
-                rt["state"] = "stopping"
-                to_stop.append((name, f"idle {mins(idle)} > warm_max_idle_hours"))
+                why = (f"conservative mode (balance {st['usage'].get('balance')} <= {CFG['cu_floor']})" if m == "conservative"
+                       else f"outside hold window {CFG['hold_window']}, idle {mins(idle)}, no render work")
+                to_stop.append((name, why))
             elif now() - rt.get("last_keepalive", 0) > CFG["keepalive_minutes"] * 60:
                 keepalive.append(name)
         hand_out_warm(st)
@@ -983,14 +1106,14 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("run", help="acquire, run a command with $COLAB_SESSION, release afterwards")
     common_acquire(sp)
     sp.add_argument("--timeout", type=float, default=-1, help="max seconds to queue (default forever)")
-    sp.add_argument("--stop-after", action="store_true", help="stop the runtime instead of keeping it warm")
     sp.add_argument("cmd", nargs=argparse.REMAINDER)
     sp.set_defaults(fn=cmd_run, ticket=None)
 
     sp = sub.add_parser("release", help="return a lease; the runtime goes to the next queued job or stays warm")
     sp.add_argument("--lease")
     sp.add_argument("-s", "--session")
-    sp.add_argument("--stop", action="store_true", help="stop the runtime (use only if it is broken)")
+    sp.add_argument("--stop", action="store_true", help="ask to stop the runtime; the guard refuses while work is active or queued, inside the hold window, or for a G4")
+    sp.add_argument("--user-confirmed", action="store_true", help="Elhaam explicitly confirmed this release in the conversation (required for G4)")
     sp.set_defaults(fn=cmd_release)
 
     sp = sub.add_parser("renew", help="mark a lease as still in use")
