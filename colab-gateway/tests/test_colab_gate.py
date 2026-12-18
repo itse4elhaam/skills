@@ -23,6 +23,7 @@ class GateTest(unittest.TestCase):
         self.cfg.write_text(json.dumps({
             "poll_s": 0.3, "sessions_cache_s": 0, "usage_cache_s": 0,
             "backoff_412_s": [1, 2], "backoff_503_s": [1, 2], "ticket_ttl_minutes": 1,
+            "hold_window": "", "render_patterns": ["NO_RENDER_PATTERN_MATCHES_THIS"],
         }))
         fake = self.tmp / "colab"
         fake.write_text(f"#!/bin/sh\nexec {sys.executable} {FAKE} \"$@\"\n")
@@ -97,23 +98,70 @@ class GateTest(unittest.TestCase):
         out = json.loads(r.stdout)
         self.assertEqual(out["accel"], "L4", r.stderr)
 
-    def test_conservative_mode_stops_on_release_and_tick(self) -> None:
+    def test_conservative_mode_stops_idle_l4_on_tick_but_never_on_plain_release(self) -> None:
         self.set_world(balance=450.0)
-        out = json.loads(self.gate("acquire", "--job", "x", "--timeout", "15", "--json").stdout)
+        out = json.loads(self.gate("acquire", "--job", "x", "--gpu-order", "L4", "--timeout", "15", "--json").stdout)
         self.gate("release", "--lease", out["lease"])
-        self.assertEqual(self.w()["assignments"], [])
+        self.assertEqual(len(self.w()["assignments"]), 1, "a plain release never stops a runtime")
         self.assertEqual(self.status()["mode"], "conservative")
+        self.gate("tick", "--force")
+        self.assertEqual(self.w()["assignments"], [])
 
-    def test_mode_switch_releases_warm_runtime_but_not_foreign(self) -> None:
-        out = json.loads(self.gate("acquire", "--job", "x", "--timeout", "15", "--json").stdout)
+    def test_mode_switch_releases_warm_l4_but_not_foreign(self) -> None:
+        out = json.loads(self.gate("acquire", "--job", "x", "--gpu-order", "L4", "--timeout", "15", "--json").stdout)
         self.gate("release", "--lease", out["lease"])
         self.set_world(assignments=self.w()["assignments"] + [{"name": "theirs", "endpoint": "ep-t", "accel": "NONE"}],
                        balance=499.0)
         self.gate("tick", "--force")
-        names = [a["name"] for a in self.w()["assignments"]]
-        self.assertEqual(names, ["theirs"])
-        events = self.gate("log", "--grep", "mode_changed").stdout
-        self.assertIn("conservative", events)
+        self.assertEqual([a["name"] for a in self.w()["assignments"]], ["theirs"])
+        self.assertIn("conservative", self.gate("log", "--grep", "mode_changed").stdout)
+
+    def test_g4_is_never_auto_released_and_stop_needs_user_confirmation(self) -> None:
+        self.set_world(balance=450.0)  # even below the CU floor
+        out = json.loads(self.gate("acquire", "--job", "x", "--gpu-order", "G4", "--timeout", "15", "--json").stdout)
+        r = self.gate("release", "--lease", out["lease"], "--stop")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("REFUSED", r.stderr)
+        self.assertIn("12.35 CU/h", r.stderr)
+        self.assertIn("--user-confirmed", r.stderr)
+        self.gate("tick", "--force")
+        self.assertEqual(len(self.w()["assignments"]), 1, "G4 must survive conservative mode")
+        self.assertIn("g4_held_below_floor", self.gate("log").stdout)
+        r = self.gate("release", "-s", out["session"], "--stop", "--user-confirmed")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.w()["assignments"], [])
+
+    def test_stop_refused_while_jobs_queued_or_rendering_or_in_window(self) -> None:
+        out = json.loads(self.gate("acquire", "--job", "x", "--gpu-order", "L4", "--timeout", "15", "--json").stdout)
+        self.set_world(gpu_cap=1)
+        self.gate("acquire", "--job", "next", "--gpu-order", "G4", "--timeout", "0")
+        self.gate("acquire", "--job", "next-l4", "--gpu-order", "L4", "--timeout", "0")
+        r = self.gate("release", "--lease", out["lease"], "--stop")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("queued jobs want it", r.stderr)
+        self.assertEqual(len(self.w()["assignments"]), 1)
+        # Render activity alone blocks too.
+        cfg = json.loads(self.cfg.read_text())
+        cfg["render_patterns"] = ["unittest"]
+        self.cfg.write_text(json.dumps(cfg))
+        for t in self.status()["queue"]:
+            self.gate("cancel", "--ticket", t["ticket"])
+        r = self.gate("release", "-s", out["session"], "--stop")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("render work is running", r.stderr)
+        cfg["render_patterns"] = ["NO_MATCH"]
+        cfg["hold_window"] = "00:00-23:59"
+        self.cfg.write_text(json.dumps(cfg))
+        r = self.gate("release", "-s", out["session"], "--stop")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("hold window", r.stderr)
+
+    def test_release_of_foreign_runtime_adopts_instead_of_stopping(self) -> None:
+        self.set_world(assignments=[{"name": "s03ui", "endpoint": "ep-f", "accel": "L4"}])
+        r = self.gate("release", "-s", "s03ui")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(self.w()["assignments"]), 1)
+        self.assertEqual(self.status()["runtimes"][0]["origin"], "adopted")
 
     def test_run_sets_session_env_and_keeps_runtime_warm(self) -> None:
         r = self.gate("run", "--job", "render", "--", sys.executable, "-c",
@@ -151,6 +199,28 @@ class GateTest(unittest.TestCase):
         out = json.loads(self.gate("acquire", "--job", "x", "--gpu-order", "L4", "--timeout", "10", "--json").stdout)
         self.assertEqual(out["session"], "old")
         self.assertEqual(self.w().get("posts", []), [])
+
+    def test_colab_guard_blocks_stop_and_run_and_passes_the_rest(self) -> None:
+        guard = HERE.parent / "scripts" / "colab-guard"
+        gate_sh = self.tmp / "colab-gate"
+        gate_sh.write_text(f"#!/bin/sh\nexec {sys.executable} {GATE} \"$@\"\n")
+        gate_sh.chmod(0o755)
+        env = dict(self.env, COLAB_GUARD_REAL=self.env["COLAB_GATE_COLAB_BIN"], COLAB_GUARD_GATE=str(gate_sh))
+        self.set_world(assignments=[{"name": "s01", "endpoint": "ep-1", "accel": "G4"}])
+        run = lambda *a: subprocess.run([str(guard), *a], env=env, text=True, capture_output=True, timeout=30)
+        r = run("stop", "-s", "s01")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("REFUSED", r.stderr)
+        self.assertIn("colab-gate pool", r.stderr)
+        self.assertEqual(len(self.w()["assignments"]), 1)
+        self.assertEqual(self.status()["runtimes"][0]["session"], "s01")
+        self.assertEqual(run("stop", "--all").returncode, 3)
+        self.assertEqual(run("--logtostderr", "run", "x.py").returncode, 3)
+        self.assertEqual(len(self.w()["assignments"]), 1)
+        r = run("sessions")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("[s01]", r.stdout)
+        self.assertIn("colab_stop_blocked", self.gate("log").stdout)
 
 
 if __name__ == "__main__":

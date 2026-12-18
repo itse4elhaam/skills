@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# colab-guard: installed as ~/.local/bin/colab, in front of the real colab-cli.
+# Every subcommand passes through untouched except the ones that release a
+# runtime or allocate behind the gateway's back:
+#   colab stop ...   -> refused (exit 3); the session joins the colab-gate pool
+#   colab run ...    -> refused (exit 3); use `colab-gate run`
+# The gateway calls the real binary directly, so it is never blocked here.
+set -euo pipefail
+
+REAL="${COLAB_GUARD_REAL:-$HOME/.local/share/uv/tools/google-colab-cli/bin/colab}"
+GATE="${COLAB_GUARD_GATE:-$HOME/.local/bin/colab-gate}"
+LOG_DIR="${COLAB_GATE_STATE_DIR:-$HOME/.local/state/colab-gate}"
+
+log_event() {
+  mkdir -p "$LOG_DIR" 2>/dev/null || return 0
+  printf '{"ts":"%s","event":"%s","level":"warn","pid":%s,"ppid":%s,"argv":"%s"}\n' \
+    "$(date --iso-8601=seconds)" "$1" "$$" "$PPID" "$(printf '%s ' "${@:2}" | tr -d '"\\' | cut -c1-300)" \
+    >>"$LOG_DIR/events.jsonl" 2>/dev/null || true
+}
+
+# Find the subcommand (skip global options such as -c FILE, --config FILE, --auth X, --logtostderr).
+sub="" ; session="" ; all=0
+args=("$@")
+i=0
+while [ $i -lt ${#args[@]} ]; do
+  a="${args[$i]}"
+  if [ -z "$sub" ]; then
+    case "$a" in
+      -c|--client-oauth-config|--config|--auth) i=$((i + 2)); continue ;;
+      -*) i=$((i + 1)); continue ;;
+      *) sub="$a" ;;
+    esac
+  else
+    case "$a" in
+      -s|--session) session="${args[$((i + 1))]:-}"; i=$((i + 1)) ;;
+      --session=*) session="${a#--session=}" ;;
+      --all) all=1 ;;
+    esac
+  fi
+  i=$((i + 1))
+done
+
+case "$sub" in
+  stop)
+    log_event colab_stop_blocked "$@"
+    {
+      echo "[colab-guard] REFUSED: \`colab stop\` is disabled. Runtimes are only released through colab-gate."
+      echo "  Releasing a GPU while editing work is active or queued is not allowed, and a G4 is only"
+      echo "  released when Elhaam explicitly confirms."
+      if [ "$all" = 1 ]; then
+        echo "  \`colab stop --all\` would kill other threads' runtimes. Nothing was stopped."
+      elif [ -n "$session" ] && [ -x "$GATE" ]; then
+        if "$GATE" release -s "$session" >/dev/null 2>&1; then
+          echo "  $session was handed to the colab-gate pool and stays warm for the next job."
+        fi
+      fi
+      echo "  When your job is done:     colab-gate release --lease <L>   (or -s <session>)"
+      echo "  To ask for a real stop:    colab-gate release -s <session> --stop"
+      echo "                             (the guard explains the cost and refuses while work is active;"
+      echo "                              ask Elhaam before adding --user-confirmed)"
+    } >&2
+    exit 3
+    ;;
+  run)
+    log_event colab_run_blocked "$@"
+    {
+      echo "[colab-guard] REFUSED: \`colab run\` allocates and releases a VM outside the queue."
+      echo "  Use: colab-gate run --job <name> --gpu-order G4,L4 -- <command using \$COLAB_SESSION>"
+    } >&2
+    exit 3
+    ;;
+  new|start)
+    log_event colab_new_direct "$@"
+    echo "[colab-guard] note: \`colab new\` bypasses the queue. Use \`colab-gate acquire\` (see the colab-gateway skill)." >&2
+    ;;
+esac
+
+exec "$REAL" "$@"
