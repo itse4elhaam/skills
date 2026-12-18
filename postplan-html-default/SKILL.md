@@ -9,7 +9,7 @@ When the user asks for any HTML artifact (an HTML page, explainer, report, revie
 
 ## Default delivery path
 
-1. **Design with `impeccable`.** Use the `impeccable` skill (Read mode for reports, plans, reviews, and dossiers; or the mode that fits the brief) for all visual design, layout, typography, and color. Apply `unslop` to all copy.
+1. **Design with `impeccable`.** Use the `impeccable` skill (Read mode for reports, plans, reviews, and dossiers; or the mode that fits the brief) for all visual design, layout, typography, and color. Apply `unslop` to all copy. Build a page meant to be read end to end (an article, dossier or research write-up) with the `longread` skill, which carries the house reading kit.
 2. **Make visuals Postplan-safe.** Postplan hosts only HTML, so local filesystem paths (`chart.png`, `/abs/path/shot.png`) break after upload.
    - Prefer inline SVG for diagrams and charts. Because Postplan blocks external `<script src>` tags, pre-render any Mermaid diagram to inline `<svg>` using Mermaid v11 `look: 'handDrawn'` Excalidraw styling (see [show-me/references/mermaid-handdrawn.md](../show-me/references/mermaid-handdrawn.md)) instead of loading Mermaid from a CDN.
    - For raster images or screenshots, either upload them to an HTTPS host and link the `https://` URL, or embed compressed `data:image/webp;base64,...` or `data:image/jpeg;base64,...` data URIs that keep the total upload under the byte limit reported by `postplan check --json`.
