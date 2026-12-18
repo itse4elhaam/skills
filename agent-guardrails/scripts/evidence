@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""evidence: run a command and keep a timestamped record of it and its output to cite in a report.
+
+  evidence -- machine-truth
+  evidence -c 'colab-gate status | head -20'     (shell string, run with bash -c)
+
+Output passes through unchanged. The record goes to $EVIDENCE_DIR, else this Claude session's
+scratchpad, else ~/.local/state/evidence/<thread>/, and the last stderr line names it:
+  evidence: <path> (exit N, <time>)
+Cite that path next to any claim about live state. Exit code is the command's.
+"""
+import datetime as dt
+import glob
+import os
+import re
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+MAX = 200_000
+
+
+def out_dir() -> Path:
+    if os.environ.get("EVIDENCE_DIR"):
+        return Path(os.environ["EVIDENCE_DIR"])
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if sid:
+        hits = glob.glob(f"/tmp/claude-{os.getuid()}/*/{sid}/scratchpad")
+        if hits:
+            return Path(hits[0]) / "evidence"
+    thread = os.environ.get("T3CODE_THREAD_ID") or os.environ.get("CODEX_THREAD_ID") or "shell"
+    return Path.home() / ".local/state/evidence" / thread
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if argv else 2
+    if argv[0] == "-c" and len(argv) == 2:
+        cmd, shown = ["bash", "-c", argv[1]], argv[1]
+    else:
+        cmd = argv[1:] if argv[0] == "--" else argv
+        shown = " ".join(cmd)
+    start = dt.datetime.now().astimezone()
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        rc, so, se = res.returncode, res.stdout, res.stderr
+    except OSError as exc:
+        rc, so, se = 127, "", f"evidence: cannot run {cmd[0]}: {exc}\n"
+    end = dt.datetime.now().astimezone()
+    sys.stdout.write(so)
+    sys.stderr.write(se)
+    d = out_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^\w.-]+", "-", shown)[:40].strip("-") or "cmd"
+    path = d / f"{start:%Y%m%d-%H%M%S}-{slug}.txt"
+    body = (f"command: {shown}\nstarted: {start.isoformat(timespec='seconds')}\n"
+            f"finished: {end.isoformat(timespec='seconds')}\nhost: {socket.gethostname()}\ncwd: {os.getcwd()}\n"
+            f"exit: {rc}\n\n--- stdout ---\n{so[:MAX]}\n--- stderr ---\n{se[:MAX]}\n")
+    path.write_text(body)
+    print(f"evidence: {path} (exit {rc}, {start:%I:%M:%S %p})", file=sys.stderr)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

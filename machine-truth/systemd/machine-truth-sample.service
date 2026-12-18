@@ -1,0 +1,8 @@
+[Unit]
+Description=machine-truth CPU sample (cgroup and /proc counters)
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=%h/.local/bin/machine-truth sample

@@ -13,17 +13,45 @@
     "~/.t3/userdata/statev2.sqlite*",
     "~/.t3/userdata/server-owner.sqlite*"
   ],
-  "render_words": ["ffmpeg", "remotion", "vstore", "render", "blender", "capped", "proto_fanout", "colab_batch", "chrome-headless-shell"],
+  "render_words": [
+    "ffmpeg",
+    "remotion",
+    "vstore",
+    "render",
+    "blender",
+    "capped",
+    "proto_fanout",
+    "colab_batch",
+    "chrome-headless-shell"
+  ],
   "render_cmdline_patterns": [
-    "vstore\\.py\\s+render", "render[\\w-]*\\.(py|mjs|sh)", "remotion", "\\bffmpeg\\b", "proto_fanout\\.py",
-    "colab_batch", "capped\\.sh", "\\bblender\\b", "colab(-gate)?\\s+(exec|run|upload|download)"
+    "vstore\\.py\\s+render",
+    "render[\\w-]*\\.(py|mjs|sh)",
+    "remotion",
+    "\\bffmpeg\\b",
+    "proto_fanout\\.py",
+    "colab_batch",
+    "capped\\.sh",
+    "\\bblender\\b",
+    "colab(-gate)?\\s+(exec|run|upload|download)"
   ],
   "delegated": [
     {
       "id": "colab-only-render",
       "_doc": "The colab-gateway owns these patterns. agent-guard only asks it, for commands that mention a prefilter word. Exit 3 blocks with its stderr; anything else (including a missing binary) allows.",
-      "argv": ["colab-gate", "local-ok", "--command"],
-      "prefilter": ["reelx", "render", "remotion", "ffmpeg", "blender", "capped"],
+      "argv": [
+        "colab-gate",
+        "local-ok",
+        "--command"
+      ],
+      "prefilter": [
+        "reelx",
+        "render",
+        "remotion",
+        "ffmpeg",
+        "blender",
+        "capped"
+      ],
       "block_exit": 3,
       "timeout_s": 5
     }
@@ -84,6 +112,13 @@
       "overridable": true,
       "why": "Writing to, moving or deleting T3 Code's state database (~/.t3/userdata/state*.sqlite, server-owner.sqlite) can corrupt every thread while T3 Code is running.",
       "instead": "Read with `sqlite3 -readonly <db>`. Change threads through the t3 CLI or the T3 Code MCP tools."
+    },
+    {
+      "id": "credential-retry",
+      "check": "credential_retry",
+      "overridable": true,
+      "why": "A password attempt (sudo -S, sshpass) against this host already failed. Repeating it with the same secret can lock the account.",
+      "instead": "Stop and get a fresh secret: ask Elhaam through request_secret (delivery: file). A secret file newer than the failure unblocks the next attempt. Never retry with the same file."
     }
   ]
 }

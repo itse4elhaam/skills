@@ -34,8 +34,8 @@ PROC = Path(os.environ.get("AGENT_GUARD_PROC") or "/proc")
 SEPARATOR_CHARS = set(";|&()`\n")
 WRAPPERS = {"sudo", "doas", "env", "nice", "nohup", "time", "timeout", "command", "builtin", "exec", "stdbuf",
             "ionice", "taskset", "chrt", "setsid", "xargs", "systemd-run", "watch", "unbuffer", "caffeinate",
-            "python", "python3", "uv", "uvx", "run", "tool", "!", "{", "then", "do", "else", "if", "while", "until"}
-SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+            "python", "python3", "uv", "uvx", "run", "tool", "evidence", "!", "{", "then", "do", "else", "if", "while", "until"}
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "evidence"}  # evidence -c runs a shell string
 INTERPRETERS = {"python", "python3", "node", "bun", "deno", "perl", "ruby"}
 SQLITE_CLIENTS = {"sqlite3", "litecli", "sqlite-utils", "sqlite"}
 SQL_WRITE = re.compile(r"\b(insert|update|delete|drop|alter|create|replace|vacuum|attach|reindex)\b|pragma\s+\w+\s*=",
@@ -452,10 +452,110 @@ def check_t3_state_db(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
     return None
 
 
+# --------------------------------------------------------------------------- credential retries
+
+AUTH_FAIL = re.compile(r"Sorry, try again|incorrect password attempt|Permission denied, please try again|"
+                       r"Authentication failed|Invalid/incorrect password|Permission denied \([^)]*password")
+SSH_VALUE_OPTS = {"-p", "-i", "-l", "-o", "-F", "-J", "-P", "-e", "-b", "-c", "-D", "-L", "-R", "-W", "-S"}
+
+
+def credential_attempts(command: str, cwd: str) -> list[tuple[str, str | None]]:
+    """(host, secret file or None) for each password authentication in the command."""
+    try:
+        toks = lex(strip_heredocs(command)[0])
+    except ValueError:
+        return []
+    files = [toks[i + 1] for i, t in enumerate(toks[:-1]) if t == "<"]
+    files += [toks[i + 1] for i, t in enumerate(toks[:-1]) if base(t) == "cat" and not toks[i + 1].startswith("-")]
+    out = []
+    for seg in segments(toks):
+        for start in command_starts(seg)[:1]:
+            argv = seg[start:]
+            if not argv:
+                continue
+            word = base(argv[0])
+            if word == "sudo" and any(a == "--stdin" or re.fullmatch(r"-[A-Za-z]*S[A-Za-z]*", a) for a in argv[1:]):
+                f = next((x for x in files if expand(x, cwd)), None)
+                out.append(("localhost", expand(f, cwd) if f else None))
+            elif word == "sshpass":
+                secret = None
+                i = 1
+                while i < len(argv) and argv[i].startswith("-"):
+                    if argv[i] == "-f" and i + 1 < len(argv):
+                        secret = expand(argv[i + 1], cwd)
+                        i += 2
+                        continue
+                    if argv[i].startswith("-f") and len(argv[i]) > 2:
+                        secret = expand(argv[i][2:], cwd)
+                    elif argv[i] in ("-p", "-d", "-P"):
+                        i += 1
+                    i += 1
+                rest = argv[i:]
+                host = None
+                if rest:
+                    tool = base(rest[0])
+                    j = 1
+                    while j < len(rest):
+                        a = rest[j]
+                        if a in SSH_VALUE_OPTS:
+                            j += 2
+                            continue
+                        if a.startswith("-"):
+                            j += 1
+                            continue
+                        if tool == "ssh" or ":" in a:
+                            host = a.split(":", 1)[0] if tool != "ssh" else a
+                            break
+                        j += 1
+                if host:
+                    out.append((host.rsplit("@", 1)[-1], secret))
+    return out
+
+
+def auth_state_path() -> Path:
+    return STATE_DIR / "auth-failures.json"
+
+
+def load_auth() -> dict:
+    try:
+        return json.loads(auth_state_path().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_auth(st: dict) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = STATE_DIR / f".auth.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(st))
+    tmp.replace(auth_state_path())
+
+
+def check_credential_retry(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    if base(argv[0]) not in ("sudo", "sshpass"):
+        return None
+    st = load_auth()
+    if not st:
+        return None
+    for host, secret in credential_attempts(shlex.join(argv) + " " + ctx.full_text, ctx.cwd):
+        rec = st.get(host)
+        if not rec:
+            continue
+        try:
+            fresh = bool(secret) and os.path.getmtime(secret) > rec["ts"]
+        except OSError:
+            fresh = False
+        if not fresh:
+            when = time.strftime("%I:%M %p", time.localtime(rec["ts"]))
+            return (f"a password attempt against {host} already failed at {when}; another try can lock the account"
+                    f" (secret file: {secret or 'none given'}, unchanged since)")
+    return None
+
+
 CHECKS = {
     "colab_stop": check_colab_stop, "colab_raw": check_colab_raw, "colab_gate_stop": check_colab_gate_stop,
     "capped_systemctl": check_capped_systemctl, "kill_render": check_kill_render, "rm_protected": check_rm_protected,
     "drive_delete": check_drive_delete, "t3_state_db": check_t3_state_db,
+    "credential_retry": check_credential_retry,
 }
 
 
@@ -604,6 +704,69 @@ def command_from_payload(data: dict) -> tuple[str | None, str]:
     return (cmd if isinstance(cmd, str) else None), str(cwd)
 
 
+AUDIT_WORDS = {"ps", "pgrep", "top", "htop", "pidstat", "pstree"}
+AUDIT_NUDGE = ("Process listings show age and ps state, not liveness: a frozen job still shows as 'S' and its age keeps"
+               " growing. Before reporting whether a render or job is running, busy, frozen or on which GPU, run"
+               " `machine-truth` (cgroup freezer, CPU over 1/5 min, slice, Colab lease with granted accelerator)"
+               " and cite it, e.g. `evidence -- machine-truth`.")
+
+
+def is_process_audit(command: str) -> bool:
+    if "machine-truth" in command:
+        return False
+    try:
+        segs = segments(lex(strip_heredocs(command)[0]))
+    except ValueError:
+        return False
+    for seg in segs:
+        argv = seg[command_starts(seg)[0]:] if command_starts(seg) else seg
+        if not argv:
+            continue
+        w = base(argv[0])
+        if w in AUDIT_WORDS:
+            return True
+        if w == "systemctl" and any("capped" in a for a in argv):
+            return True
+        if any(re.match(r"/proc/(\d+|\$\w+|\*)/(stat|status)$", a) for a in argv):
+            return True
+    return False
+
+
+def post_hook(data: dict, host: str) -> int:
+    command, cwd = command_from_payload(data)
+    if not command:
+        return 0
+    resp = data.get("tool_response", data.get("tool_output", data.get("response", data.get("output"))))
+    text = resp if isinstance(resp, str) else json.dumps(resp, default=str)
+    attempts = credential_attempts(command, cwd)
+    if attempts:
+        st = load_auth()
+        failed = bool(AUTH_FAIL.search(text or ""))
+        for h, secret in attempts:
+            if failed:
+                st[h] = {"ts": time.time(), "file": secret, "count": st.get(h, {}).get("count", 0) + 1}
+                log("auth_failed", host=h, source=host, secret=secret)
+            elif h in st:
+                st.pop(h)
+                log("auth_ok", host=h, source=host)
+        save_auth(st)
+    if is_process_audit(command):
+        sid = str(data.get("session_id") or data.get("thread_id") or "none")
+        mark = STATE_DIR / "audit-nudge" / re.sub(r"[^\w.-]", "_", sid)
+        try:
+            recent = time.time() - mark.stat().st_mtime < 600
+        except OSError:
+            recent = False
+        if not recent:
+            try:
+                mark.parent.mkdir(parents=True, exist_ok=True)
+                mark.touch()
+            except OSError:
+                pass
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": AUDIT_NUDGE}}))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="agent-guard", description=__doc__.split("\n")[0])
     p.add_argument("--version", action="version", version=VERSION)
@@ -614,6 +777,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("command", nargs=argparse.REMAINDER)
     h = sub.add_parser("hook", help="PreToolUse adapter: read the host's JSON payload on stdin")
     h.add_argument("--host", default="claude", help="claude, codex, opencode or pi (for the log)")
+    ph = sub.add_parser("post-hook", help="PostToolUse adapter: record failed password attempts, nudge audits to machine-truth")
+    ph.add_argument("--host", default="claude")
     sub.add_parser("rules", help="list the rules")
     a = p.parse_args(argv)
 
@@ -632,6 +797,13 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"[agent-guard] could not parse the command: {exc}", file=sys.stderr)
             return 1
+    if a.cmd == "post-hook":
+        try:
+            raw = sys.stdin.read()
+            return post_hook(json.loads(raw) if raw.strip() else {}, a.host)
+        except Exception as exc:  # noqa: BLE001
+            log("error", host=a.host, error=repr(exc), where="post-hook")
+            return 0
     # hook: never fail closed on our own bugs.
     try:
         raw = sys.stdin.read()

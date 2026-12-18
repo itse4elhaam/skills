@@ -5,6 +5,8 @@ description: Auto-detect when Elhaam is away from the laptop (screen locked, dis
 
 # Away-mode max compute
 
+**Live state comes from `machine-truth`.** Before reporting or acting on whether a render, heavy job or `capped-*` scope is running, frozen, idle or on which GPU, run `evidence -- machine-truth` and cite it. ps state, process age and job names don't show liveness.
+
 When Elhaam is away from the desk, do not let heavy work crawl under interactive 60% CPU / 70% RAM caps. Use the machine's full headroom or Google Colab GPUs so results land fast, without cutting depth or quality.
 
 ## Check presence first

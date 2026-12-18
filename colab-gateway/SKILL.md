@@ -5,6 +5,8 @@ description: The only sanctioned way to get a Google Colab runtime (GPU or CPU).
 
 # Colab gateway (`colab-gate`)
 
+**Live state comes from `machine-truth`.** Before reporting or acting on whether a render, heavy job or `capped-*` scope is running, frozen, idle or on which GPU, run `evidence -- machine-truth` and cite it. ps state, process age and job names don't show liveness.
+
 Every agent on this machine gets Colab runtimes through `colab-gate`. GPUs stay held while editing work goes on: **never release one to save credits, and never release a G4 unless Elhaam explicitly says so in the conversation.** It keeps one FIFO queue per class (GPU, CPU), sends at most one allocation request at a time, backs off on refusals, and keeps freed runtimes warm for the next job. Never call `colab new`, `colab run` or `colab stop` yourself, and never loop on `colab new`. Use plain `colab exec / upload / download / ssh -s <session>` on the session the gateway gives you.
 
 ## Get a runtime

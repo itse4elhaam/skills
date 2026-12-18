@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -47,6 +48,8 @@ BLOCK = [
     ("rm-protected", "bash <<'EOF'\nset -e\nrm -rf ~/Videos/old\nEOF"),
     ("rm-protected", "echo ok\nrm -rf ~/Videos"),
     ("drive-delete", "rclone purge gdrive:renders"),
+    ("rm-protected", "evidence -- rm -rf ~/Videos/x"),
+    ("rm-protected", "evidence -c 'rm -rf ~/Videos/x'"),
     ("t3-state-db", "sqlite3 ~/.t3/userdata/statev2.sqlite 'delete from threads'"),
     ("t3-state-db", "sqlite3 ~/.t3/userdata/state.sqlite"),
     ("t3-state-db", "echo x > ~/.t3/userdata/statev2.sqlite"),
@@ -165,6 +168,64 @@ class GuardTest(unittest.TestCase):
         finally:
             gate.unlink()
         self.assertEqual(self.check("ffmpeg -i a.mov -c:v libx264 out.mp4").returncode, 0, "missing gate allows")
+
+
+class CredentialRetryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="agent-guard-cred-"))
+        self.env = dict(os.environ, AGENT_GUARD_STATE_DIR=str(self.tmp / "state"), PATH="/usr/bin:/bin")
+        self.secret = self.tmp / "sudo-password"
+        self.secret.write_text("x")
+        os.utime(self.secret, (time.time() - 100, time.time() - 100))
+        self.sudo = f"sudo -S -p '' apt-get update < {self.secret}"
+
+    def post(self, command: str, output: str) -> subprocess.CompletedProcess:
+        data = {"tool_name": "Bash", "cwd": "/tmp", "session_id": "s1", "tool_input": {"command": command},
+                "tool_response": {"stdout": "", "stderr": output}}
+        return subprocess.run([sys.executable, str(GUARD), "post-hook"], input=json.dumps(data), env=self.env,
+                              text=True, capture_output=True, timeout=30)
+
+    def check(self, command: str) -> int:
+        return subprocess.run([sys.executable, str(GUARD), "check", "--cwd", "/tmp", "--", command], env=self.env,
+                              text=True, capture_output=True, timeout=30).returncode
+
+    def test_one_failure_blocks_until_a_newer_secret_appears(self) -> None:
+        self.assertEqual(self.check(self.sudo), 0, "no failure recorded yet")
+        self.assertEqual(self.post(self.sudo, "Sorry, try again.\nsudo: 1 incorrect password attempt").returncode, 0)
+        self.assertEqual(self.check(self.sudo), 2, "same secret again is blocked")
+        self.assertEqual(self.check("cat /tmp/other | sudo -S true"), 2, "any file not newer than the failure")
+        self.assertEqual(self.check("sudo -n true"), 0, "non-password sudo is fine")
+        self.secret.write_text("y")  # a fresh secret (mtime now, after the failure)
+        self.assertEqual(self.check(self.sudo), 0)
+        self.post(self.sudo, "")  # success clears the record
+        os.utime(self.secret, (time.time() - 100, time.time() - 100))
+        self.assertEqual(self.check(self.sudo), 0)
+
+    def test_sshpass_is_tracked_per_host(self) -> None:
+        cmd = f"sshpass -f {self.secret} ssh -p 22 elhaam@box1 uptime"
+        self.post(cmd, "Permission denied, please try again.")
+        self.assertEqual(self.check(cmd), 2)
+        self.assertEqual(self.check(f"sshpass -f {self.secret} ssh elhaam@box2 uptime"), 0, "other hosts unaffected")
+        self.assertEqual(self.check(f"AGENT_GUARD_CONFIRMED=credential-retry {cmd}"), 0)
+
+    def test_post_hook_nudges_process_audits_to_machine_truth_once(self) -> None:
+        r = self.post("ps aux | grep ffmpeg", "")
+        self.assertIn("machine-truth", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(self.post("pgrep -af remotion", "").stdout, "", "at most once per 10 minutes per session")
+        self.assertEqual(self.post("machine-truth --json", "").stdout, "")
+        self.assertEqual(self.post("ls -la", "").stdout, "")
+
+    def test_evidence_records_command_and_output(self) -> None:
+        ev = HERE.parent / "scripts" / "evidence"
+        env = dict(self.env, EVIDENCE_DIR=str(self.tmp / "ev"))
+        r = subprocess.run([sys.executable, str(ev), "-c", "echo hello; exit 3"], env=env, text=True,
+                           capture_output=True, timeout=30)
+        self.assertEqual(r.returncode, 3)
+        self.assertEqual(r.stdout, "hello\n")
+        path = r.stderr.strip().splitlines()[-1].split()[1]
+        body = Path(path).read_text()
+        for want in ("command: echo hello; exit 3", "exit: 3", "started: ", "hello"):
+            self.assertIn(want, body)
 
 
 class SafeInstallTest(unittest.TestCase):
