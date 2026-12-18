@@ -1,0 +1,15 @@
+[Unit]
+Description=Push-based VE watcher: snooze new Content VE threads into the VE group seconds after T3 writes them (t3-ve-autosnooze watch)
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I %h/.agents/skills/manager-guide/scripts/t3-ve-autosnooze watch
+Restart=always
+RestartSec=30
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=10%
+MemoryMax=96M
+
+[Install]
+WantedBy=default.target
