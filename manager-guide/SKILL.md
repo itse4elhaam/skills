@@ -45,6 +45,17 @@ Another person uses this machine to edit videos. Every thread about video editin
 - On every triage pass, put new video-editing threads in VE, snooze awake or timed VE threads again, and unsnooze any thread outside VE and Manager.
 - Never settle, rename or message a VE thread. The editor may still be working in it.
 
+#### The VE watcher does this automatically
+
+`t3-ve-autosnooze` runs every 90 seconds from the `t3-ve-autosnooze.timer` systemd user timer. Each pass reads the state database read-only. It moves any VE thread that is outside the exact VE group, or that is awake or on a timed snooze, into VE with an indefinite snooze. It makes every change through T3's MCP tools and logs each one. It leaves settled state alone, and it never renames, settles or messages a thread.
+
+- A thread counts as VE when its title starts with `VE:` or `VE - ` (case-sensitive, so "Verify ..." never matches), when it is already in the VE group, or when the editor's "Progress Tracker" thread launched it and it has no title yet. The watcher re-checks titles on every pass, so a thread that gets its real title after its first turn is caught then.
+- It never touches the live manager thread `ce29865b-…`, the private thread, or any thread whose title starts with "Manager". It also skips subagent threads and side chats. The exclude list and the source list sit at the top of the script.
+- Pause it with `t3-ve-autosnooze pause` and restart it with `t3-ve-autosnooze resume`. To stop the timer entirely, run `systemctl --user disable --now t3-ve-autosnooze.timer`.
+- `t3-ve-autosnooze plan` shows what it would change. `status` and `log [N]` show recent events from `~/.local/state/t3-ve-autosnooze/events.jsonl`.
+- It needs a one-time approval. T3 refuses group and snooze changes on full-access threads (every VE thread) unless the caller holds full-access approval. Run `t3-ve-autosnooze connect` and open the URL it prints in T3's sidebar browser. Elhaam approves it with Full access. When the approval expires, `auth` reports it and the log shows `auth.missing`; run `connect` again. Until then the watcher only plans and logs.
+- Code and units live in `manager-guide/scripts/` and `manager-guide/systemd/`. `scripts/install-t3-ve-autosnooze` installs them.
+
 ### Bulk changes
 
 Every thread change writes to T3's 4.6 GB state database. Make bulk changes in batches of about 20 with a short pause between batches, so the disk keeps up while Elhaam works. Select threads by explicit `threadId`, chosen one at a time from title and content. Selecting by title prefix or alphabetical range once snoozed about 20 unrelated threads whose titles started with "V" along with the editor's "VE:" threads.
