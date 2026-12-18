@@ -35,15 +35,24 @@ Each lease belongs to the thread or job that acquired it: `--owner`, else `$COLA
 - Work in a job directory such as `/content/jobs/<lease>`. A warm runtime still has the previous job's files.
 - `--cpu` asks for a high-RAM CPU runtime. CPU requests have their own queue and are almost always granted.
 
-## Queue for the GPU instead of rendering locally
+## Render only on Colab
 
-A queued GPU job usually beats the laptop. Before starting a local render, ask:
+Elhaam's rule since Dec 19: every render runs on Colab through this gateway, with no local renders, not even short ones. `colab-gate status` shows `local renders: OFF` while the rule holds. Only Elhaam lifts it, with `colab-gate policy local-render=on`. `colab-gate policy local-render=off` sets it again.
+
+- `colab-gate local-ok --command "<cmd>"` exits 3 for a local render (`REELX_FRAMES=local`, `--local` on a render script, `remotion render`, ffmpeg with a video encoder, `blender -b`) and 0 for anything else. `vstore.py render` is allowed because it also drives Colab renders. The pre-exec hooks (`agent-guardrails`) and `capped.sh` ask it, and so does the content pipeline's local fallback (`colab_batch.local_render_allowed`).
+- On exit 3, do not work around it. Queue for a runtime (`colab-gate run --job <name> [--cpu | --gpu-order G4,L4] -- <cmd>`) and wait your turn. Remotion on Colab renders on the CPU, so `--cpu` runtimes work when no GPU is free.
+- With local rendering allowed, `colab-gate estimate --gpu-minutes 6 --local-minutes 60` says whether queueing beats the laptop.
+
+## Queue order
+
+The queue is FIFO per class. Move a ticket only on Elhaam's or the manager's say-so:
 
 ```bash
-colab-gate estimate --gpu-minutes 6 --local-minutes 60   # -> "gpu: wait ~9m + 6m render ..." or "local: ..."
+colab-gate prioritize --ticket T31 --reason "Elhaam: full Ep1 on a G4 now" [--until-ready]
+colab-gate ready --ticket T31          # with --until-ready the ticket keeps first place but is skipped until this
 ```
 
-If the answer is `gpu`, queue and wait. If you do start locally, keep a ticket in the GPU queue (`acquire --timeout 0`, then `acquire --ticket T --timeout 0` every few minutes). When the ticket is leased and the GPU would finish the rest sooner, restart that render on the GPU and stop the local one. A freed GPU always goes to the next ticket. It is never released while a ticket could use it.
+A ticket that is not ready, or whose GPU types are all out of capacity, does not hold back later tickets that accept a different type. For example, an L4 still goes to the next job while a G4-only ticket waits.
 
 ## See what is happening
 
@@ -57,7 +66,7 @@ Runtimes the gateway did not create appear as `foreign`. They count toward the a
 
 ## Releasing is guarded
 
-`~/.local/bin/colab` and the uv tool's `bin/colab` both point at a guard (`scripts/colab-guard`), which reaches colab-cli through its Python module. `colab stop` and `colab run` exit 3 with an explanation, and the session joins the gateway pool. Everything else passes through. Only the gateway can stop a VM:
+`~/.local/bin/colab` and the uv tool's `bin/colab` both point at a guard (`scripts/colab-guard`), which reaches colab-cli through its Python module. `colab stop` and `colab run` exit 3 with an explanation, and the session joins the gateway pool. A legacy `colab new -s NAME --gpu X` (old scripts, stale worktrees) joins the queue under that name. It exits 1 with "412 queued" until its turn comes, and each retry keeps its place. Everything else passes through. Only the gateway can stop a VM:
 
 ```bash
 colab-gate release -s <session> --stop                     # refused (exit 3) while any job is queued or holds a lease,
@@ -79,6 +88,8 @@ On exit 3, do not retry or work around it. Relay the refusal text to Elhaam: it 
 - **Conservative mode** (balance at or below `cu_floor`, default 500 CU): there is no grace. Idle non-G4 runtimes are stopped when no work is active or queued. An idle G4 stops receiving pings and logs `g4_held_below_floor`.
 - **Keep-alive is unverified:** each one is a trivial execution every 20 minutes. Whether that resets Colab's idle timer has not been proven. Colab also ends every VM at its maximum lifetime (24h on Pro+), and the gateway re-allocates on the next job.
 - **Refusals:** HTTP 412 means Colab refused another runtime for the account. The gateway backs off from 60s to 15 min and retries early only when a GPU goes away. HTTP 503 means that GPU type has no capacity, so it backs off that type and tries the next one in your order.
+- **CU floor signal:** at or below `cu_floor` the gateway writes `~/.local/state/colab-gate/cu-floor-reached.json` and logs `cu_floor_reached`. `status` shows it. The file goes away when the balance recovers. Elhaam has not chosen a policy below the floor; the manager checks the file and asks him.
+- **Editor machine:** it shares this Google account. Its threads dispatch through this laptop's queue (hub-first). A thread handed off to this laptop already uses this gateway. Work that runs on the editor machine itself must queue here too, by running `colab-gate` on this laptop over SSH (Tailscale). It must never call `colab new` there.
 - **Costs**, measured from this account's ccu-info: L4 2.73 CU/h, G4 12.35, T4 1.32, high-RAM CPU 0.26.
 
 ## Configuration and installation

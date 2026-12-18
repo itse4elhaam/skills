@@ -86,6 +86,10 @@ Desktop dictation always gets the CPU ahead of heavy work (`~/dotfiles/apps/dict
 - A capped job therefore pauses for a few seconds whenever Elhaam dictates. That's expected; don't work around it.
 - Undo everything with `~/dotfiles/apps/dictation-priority/install --uninstall`.
 
+## Colab-only rendering
+
+While `colab-gate policy` shows `local-render=off` (Elhaam's Colab-only rule), `capped.sh` refuses local renders: `REELX_FRAMES=local`, `--local` render scripts, `remotion render`, ffmpeg video encodes and `blender -b`. It exits 2 and prints the gateway's reason. Queue the render on Colab with `colab-gate` instead.
+
 ## Cap a background unit
 
 Every heavy user timer or service (backups, archive uploads, git syncs) caps its own disk writes. In the `[Service]` section:

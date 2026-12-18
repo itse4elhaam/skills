@@ -4,6 +4,8 @@
 # runtime or allocate behind the gateway's back:
 #   colab stop ...   -> refused (exit 3); the session joins the colab-gate pool
 #   colab run ...    -> refused (exit 3); use `colab-gate run`
+#   colab new ...    -> queued through colab-gate under the caller's session name
+#                       (exit 0 once allocated, exit 1 "412 queued" while waiting)
 # The gateway calls the real binary directly, so it is never blocked here.
 set -euo pipefail
 
@@ -72,9 +74,55 @@ case "$sub" in
     } >&2
     exit 3
     ;;
-  new|start)
+  new)
+    # Legacy callers (stale worktrees, old retry loops) still run `colab new -s NAME --gpu X`.
+    # Route it through the gateway queue under the caller's name, so it waits its turn
+    # instead of storming Colab. Each call is one poll; a retry keeps the same place.
+    gpu="" ; tpu="" ; j=0
+    while [ $j -lt ${#args[@]} ]; do
+      case "${args[$j]}" in
+        --gpu) gpu="${args[$((j + 1))]:-}"; j=$((j + 1)) ;;
+        --gpu=*) gpu="${args[$j]#--gpu=}" ;;
+        --tpu|--tpu=*) tpu=1 ;;
+      esac
+      j=$((j + 1))
+    done
+    if [ ! -x "$GATE" ]; then
+      log_event colab_new_direct "$@"
+      echo "[colab-guard] note: colab-gate not installed; \`colab new\` goes straight to Colab." >&2
+    elif [ -n "$tpu" ]; then
+      log_event colab_new_blocked "$@"
+      echo "[colab-guard] REFUSED: TPU runtimes are not handled by colab-gate. Ask Elhaam first." >&2
+      exit 3
+    else
+      [ -n "$session" ] || session="direct-$(date +%s)"
+      log_event colab_new_routed "$@"
+      cls=(--cpu); [ -n "$gpu" ] && cls=(--gpu-order "$(printf '%s' "$gpu" | tr '[:lower:]' '[:upper:]')")
+      set +e
+      out="$("$GATE" acquire --job "colab-new:$session" --name "$session" "${cls[@]}" \
+        --timeout "${COLAB_GUARD_NEW_WAIT:-0}" --quiet --json 2>/tmp/colab-guard.$$)"
+      rc=$?
+      set -e
+      err="$(cat /tmp/colab-guard.$$ 2>/dev/null)"; rm -f /tmp/colab-guard.$$
+      if [ $rc -eq 0 ]; then
+        echo "Session $session created through colab-gate ($out)."
+        echo "[colab-guard] when done: colab-gate release -s $session   (never \`colab stop\`)" >&2
+        exit 0
+      elif [ $rc -eq 75 ]; then
+        {
+          echo "[colab-guard] Colab precondition failed (412): queued in colab-gate behind other jobs, not allocated yet."
+          echo "  $out"
+          echo "  Call \`colab new -s $session ...\` again to keep your place, or use \`colab-gate acquire\` directly."
+        } >&2
+        exit 1
+      else
+        printf '%s\n' "$err" >&2
+        exit $rc
+      fi
+    fi
+    ;;
+  start)
     log_event colab_new_direct "$@"
-    echo "[colab-guard] note: \`colab new\` bypasses the queue. Use \`colab-gate acquire\` (see the colab-gateway skill)." >&2
     ;;
 esac
 
