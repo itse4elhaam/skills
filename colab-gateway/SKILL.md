@@ -55,7 +55,7 @@ Runtimes the gateway did not create appear as `foreign`. They count toward the a
 
 ## Releasing is guarded
 
-`~/.local/bin/colab` is a guard (`scripts/colab-guard`) in front of the real colab-cli. `colab stop` and `colab run` exit 3 with an explanation, and the session joins the gateway pool. Everything else passes through. Only the gateway can stop a VM:
+`~/.local/bin/colab` and the uv tool's `bin/colab` both point at a guard (`scripts/colab-guard`), which reaches colab-cli through its Python module. `colab stop` and `colab run` exit 3 with an explanation, and the session joins the gateway pool. Everything else passes through. Only the gateway can stop a VM:
 
 ```bash
 colab-gate release -s <session> --stop                     # refused (exit 3) while any job is queued or holds a lease,
@@ -78,4 +78,4 @@ On exit 3, do not retry or work around it. Relay the refusal text to Elhaam: it 
 
 Edit `~/.config/colab-gate/config.json` to override defaults. `colab-gate config` prints the effective values: `cu_floor`, `gpu_order`, `max_gpus`, `warm_hold`, `hold_window`, `outside_window_idle_minutes`, `confirm_release`, `render_patterns`, `keepalive_minutes`, `lease_idle_minutes`, backoffs and the poll interval. State and logs live in `~/.local/state/colab-gate/` (`events.jsonl`, rotated at 5 MB, 5 files kept).
 
-Install: link `scripts/colab-gate` to `~/.local/bin/colab-gate` and `scripts/colab-guard` to `~/.local/bin/colab` (re-link after `uv tool upgrade google-colab-cli`, which rewrites that link), and link `systemd/colab-gate-tick.{service,timer}` into `~/.config/systemd/user/`, then `systemctl --user enable --now colab-gate-tick.timer`. Tests: `python3 -m unittest discover -s colab-gateway/tests` (fake `colab`, no account calls).
+Install: link `scripts/colab-gate` to `~/.local/bin/colab-gate` and `scripts/colab-guard` to both `~/.local/bin/colab` and `~/.local/share/uv/tools/google-colab-cli/bin/colab` (re-link both after `uv tool upgrade google-colab-cli`; check with `readlink`), and link `systemd/colab-gate-tick.{service,timer}` into `~/.config/systemd/user/`, then `systemctl --user enable --now colab-gate-tick.timer`. Tests: `python3 -m unittest discover -s colab-gateway/tests` (fake `colab`, no account calls).
