@@ -1,0 +1,1048 @@
+#!/usr/bin/env python3
+"""colab-gate: the single gateway every agent uses to get Google Colab runtimes.
+
+One FIFO queue per runtime class (gpu, cpu), one allocation request in flight
+across all callers, a broker that keeps freed runtimes warm and hands them to
+the next queued job, and a compute-unit floor below which it stops holding.
+
+Run `colab-gate --help` or read ../SKILL.md.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import signal
+import statistics
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Iterator
+
+VERSION = "1.0.0"
+
+HOME = Path.home()
+STATE_DIR = Path(os.environ.get("COLAB_GATE_STATE_DIR", HOME / ".local/state/colab-gate"))
+CONFIG_PATH = Path(os.environ.get("COLAB_GATE_CONFIG", HOME / ".config/colab-gate/config.json"))
+COLAB_BIN = os.environ.get("COLAB_GATE_COLAB_BIN", str(HOME / ".local/bin/colab"))
+COLAB_SESSIONS = Path(os.environ.get("COLAB_GATE_COLAB_SESSIONS", HOME / ".config/colab-cli/sessions.json"))
+
+STATE_PATH = STATE_DIR / "state.json"
+STATE_LOCK = STATE_DIR / "state.lock"
+ALLOC_LOCK = STATE_DIR / "alloc.lock"
+EVENTS_PATH = STATE_DIR / "events.jsonl"
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_USAGE = 2
+EXIT_TEMPFAIL = 75  # still queued / nothing free right now; call again with --ticket
+
+GPU_TYPES = ("G4", "L4", "T4", "A100", "H100")
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    # Compute-unit floor: at or below it the gateway turns conservative
+    # (stop runtimes when no queued job wants them, no warm holding).
+    "cu_floor": 500,
+    # Default GPU preference when a caller gives no --gpu-order.
+    "gpu_order": ["G4", "L4"],
+    # Hard ceiling on GPUs live at once (gateway + foreign). 0 = no fixed
+    # ceiling; the gateway learns the moving Colab cap from 412 refusals.
+    "max_gpus": 0,
+    # Aggressive mode: keep freed runtimes warm for the next job.
+    "warm_hold": True,
+    # Stop a warm runtime after this many idle hours (0 = never). Colab ends
+    # every VM at its own max lifetime (24h on Pro+) regardless.
+    "warm_max_idle_hours": 0,
+    # Send a trivial execution to warm (idle) runtimes this often so Colab's
+    # idle reaper does not reclaim them. Colab does not publish the timeout.
+    "keepalive_minutes": 20,
+    # An acquired lease with no detectable use for this long goes back to the pool.
+    "lease_idle_minutes": 45,
+    # A queued ticket nobody has polled for this long is dropped.
+    "ticket_ttl_minutes": 15,
+    # A runtime granted to a ticket that is not claimed within this long returns to the pool.
+    "grant_claim_minutes": 15,
+    # Backoff after HTTP 412 (account cap / precondition), seconds.
+    "backoff_412_s": [60, 900],
+    # Backoff per accelerator after HTTP 503 (no capacity), seconds.
+    "backoff_503_s": [30, 600],
+    # How often a blocking caller re-checks, seconds.
+    "poll_s": 15,
+    # Cache for `colab sessions` and `colab usage`, seconds.
+    "sessions_cache_s": 20,
+    "usage_cache_s": 300,
+    # Fallback job length for ETAs until enough history exists, minutes.
+    "default_job_minutes": 15,
+    # Event log rotation.
+    "log_max_bytes": 5_000_000,
+    "log_keep": 5,
+}
+
+
+# --------------------------------------------------------------------------- utils
+
+def now() -> float:
+    return time.time()
+
+
+def iso(ts: float | None) -> str | None:
+    if ts is None:
+        return None
+    return dt.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+
+
+def clock(ts: float) -> str:
+    return dt.datetime.fromtimestamp(ts).strftime("%-I:%M %p")
+
+
+def mins(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 90:
+        return f"{seconds}s"
+    if seconds < 5400:
+        return f"{round(seconds / 60)}m"
+    return f"{seconds / 3600:.1f}h"
+
+
+def eprint(*a: Any) -> None:
+    print(*a, file=sys.stderr, flush=True)
+
+
+def load_config() -> dict[str, Any]:
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        cfg.update(json.loads(CONFIG_PATH.read_text()))
+    except FileNotFoundError:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        eprint(f"[colab-gate] warning: ignoring unreadable config {CONFIG_PATH}: {exc}")
+    return cfg
+
+
+CFG = load_config()
+
+
+def pid_alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+# --------------------------------------------------------------------------- logging
+
+_OP = os.environ.get("COLAB_GATE_OP") or uuid.uuid4().hex[:8]
+
+
+def log(event: str, level: str = "info", **fields: Any) -> None:
+    """Append one structured event. Never raises."""
+    rec = {"ts": iso(now()), "event": event, "level": level, "op": _OP, "pid": os.getpid(), "v": VERSION}
+    rec.update({k: v for k, v in fields.items() if v is not None})
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        if EVENTS_PATH.exists() and EVENTS_PATH.stat().st_size > CFG["log_max_bytes"]:
+            keep = int(CFG["log_keep"])
+            for i in range(keep - 1, 0, -1):
+                src = EVENTS_PATH.with_name(f"events.jsonl.{i}")
+                if src.exists():
+                    src.rename(EVENTS_PATH.with_name(f"events.jsonl.{i + 1}"))
+            EVENTS_PATH.rename(EVENTS_PATH.with_name("events.jsonl.1"))
+        with open(EVENTS_PATH, "a") as f:
+            f.write(json.dumps(rec, default=str) + "\n")
+    except Exception as exc:  # noqa: BLE001
+        eprint(f"[colab-gate] logging degraded ({exc}); event={event}")
+
+
+# --------------------------------------------------------------------------- state
+
+def empty_state() -> dict[str, Any]:
+    return {
+        "seq": 0,
+        "tickets": [],  # FIFO; each {id, job, cls, order, high_mem, created, last_seen, pid, grant}
+        "runtimes": {},  # session -> {session, endpoint, accel, cls, origin, state, lease, created, last_used, last_keepalive}
+        "leases": {},  # id -> {id, job, session, accel, acquired, renewed, pid, mode}
+        "backoff": {},  # "412" -> {until, delay, gpus_live}; "503:L4" -> {until, delay}
+        "observed": {"at": 0, "assignments": []},
+        "usage": {"at": 0, "balance": None, "rate": None},
+        "durations": [],  # recent lease durations, seconds
+        "last_alloc": None,
+    }
+
+
+@contextlib.contextmanager
+def flock(path: Path, blocking: bool = True) -> Iterator[bool]:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def locked_state() -> Iterator[dict[str, Any]]:
+    """Exclusive read-modify-write of state.json."""
+    with flock(STATE_LOCK):
+        try:
+            st = json.loads(STATE_PATH.read_text())
+            base = empty_state()
+            base.update(st)
+            st = base
+        except FileNotFoundError:
+            st = empty_state()
+        except Exception as exc:  # noqa: BLE001
+            log("state_corrupt", "error", error=str(exc))
+            STATE_PATH.rename(STATE_PATH.with_suffix(f".corrupt.{int(now())}"))
+            st = empty_state()
+        yield st
+        tmp = STATE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(st, indent=1, default=str))
+        os.replace(tmp, STATE_PATH)
+
+
+def read_state() -> dict[str, Any]:
+    with locked_state() as st:
+        return json.loads(json.dumps(st))
+
+
+# --------------------------------------------------------------------------- colab CLI adapter
+
+def colab(args: list[str], *, timeout: float = 180, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env["COLAB_CLI_ASSIGN_RETRIES"] = "0"  # the gateway owns retries
+    env.setdefault("_ZO_DOCTOR", "0")
+    t0 = now()
+    try:
+        res = subprocess.run([COLAB_BIN, *args], text=True, capture_output=True, timeout=timeout, input=stdin, env=env)
+    except subprocess.TimeoutExpired:
+        log("colab_call", "warn", args=args[:3], rc="timeout", secs=round(now() - t0, 1))
+        return subprocess.CompletedProcess([COLAB_BIN, *args], 124, "", "timed out")
+    log("colab_call", "debug" if res.returncode == 0 else "warn", args=args[:3], rc=res.returncode,
+        secs=round(now() - t0, 1), err=(res.stderr or "")[-300:] if res.returncode else None)
+    return res
+
+
+LINE_RE = re.compile(r"^\[(?P<name>[^\]]+)\]\s+(?P<endpoint>\S+)\s+\|\s+Hardware:\s+(?P<hw>\S+)")
+
+
+def list_assignments() -> list[dict[str, str]] | None:
+    res = colab(["sessions"], timeout=90)
+    if res.returncode != 0:
+        return None
+    out = []
+    for line in res.stdout.splitlines():
+        m = LINE_RE.match(line.strip())
+        if m:
+            hw = m.group("hw")
+            out.append({"name": m.group("name"), "endpoint": m.group("endpoint"),
+                        "accel": "NONE" if hw == "CPU" else hw})
+    return out
+
+
+def read_usage() -> dict[str, Any] | None:
+    res = colab(["usage"], timeout=60)
+    if res.returncode != 0:
+        return None
+    bal = re.search(r"balance:\s*([0-9.]+)", res.stdout)
+    rate = re.search(r"rate:\s*([0-9.]+)", res.stdout)
+    if not bal:
+        return None
+    return {"balance": float(bal.group(1)), "rate": float(rate.group(1)) if rate else None}
+
+
+def classify_failure(res: subprocess.CompletedProcess[str]) -> str:
+    text = (res.stderr or "") + (res.stdout or "")
+    if "precondition failed" in text.lower() or "412" in text:
+        return "412"
+    if re.search(r"HTTP 50[234]", text):
+        return "503"
+    if "timed out" in text.lower() or res.returncode == 124:
+        return "timeout"
+    if "rejected accelerator" in text.lower() or "HTTP 400" in text:
+        return "400"
+    return "error"
+
+
+def colab_session_activity(session: str) -> float | None:
+    """Last execution time colab-cli recorded for a session (epoch), if any."""
+    try:
+        data = json.loads(COLAB_SESSIONS.read_text())
+        le = (data.get(session) or {}).get("last_execution")
+        if le and le[2]:
+            return dt.datetime.strptime(le[2], "%Y-%m-%d %H:%M:%S").timestamp()
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def local_process_uses(session: str) -> bool:
+    """True when a local process has `-s <session>` (or COLAB_SESSION) on its command line."""
+    me = os.getpid()
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit() or int(p.name) == me:
+            continue
+        try:
+            argv = (p / "cmdline").read_bytes().split(b"\0")
+        except Exception:  # noqa: BLE001
+            continue
+        args = [a.decode(errors="replace") for a in argv]
+        if not any("colab" in a for a in args[:3]):
+            continue
+        for i, a in enumerate(args[:-1]):
+            if a in ("-s", "--session") and args[i + 1] == session:
+                return True
+    return False
+
+
+# --------------------------------------------------------------------------- broker logic (pure-ish, operate on state)
+
+def gpu_order_for(ticket: dict[str, Any]) -> list[str]:
+    return [g.upper() for g in (ticket.get("order") or CFG["gpu_order"])]
+
+
+def accepts(ticket: dict[str, Any], rt: dict[str, Any]) -> bool:
+    if ticket["cls"] == "cpu":
+        return rt["accel"] == "NONE"
+    return rt["accel"] in gpu_order_for(ticket)
+
+
+def mode(st: dict[str, Any]) -> str:
+    bal = st["usage"].get("balance")
+    if bal is not None and bal <= float(CFG["cu_floor"]):
+        return "conservative"
+    return "aggressive" if CFG["warm_hold"] else "conservative"
+
+
+def gpus_live(st: dict[str, Any]) -> int:
+    return sum(1 for a in st["observed"]["assignments"] if a["accel"] != "NONE")
+
+
+def foreign(st: dict[str, Any]) -> list[dict[str, str]]:
+    mine = {r["endpoint"] for r in st["runtimes"].values()}
+    return [a for a in st["observed"]["assignments"] if a["endpoint"] not in mine]
+
+
+def refresh_observed(force: bool = False) -> None:
+    """Refresh the server-side runtime list (cached) and reconcile managed runtimes."""
+    with locked_state() as st:
+        fresh = now() - st["observed"]["at"] < CFG["sessions_cache_s"]
+    if fresh and not force:
+        return
+    listing = list_assignments()
+    if listing is None:
+        return
+    with locked_state() as st:
+        st["observed"] = {"at": now(), "assignments": listing}
+        live = {a["endpoint"] for a in listing}
+        for name, rt in list(st["runtimes"].items()):
+            if rt["endpoint"] not in live and now() - rt.get("created", 0) > 60:
+                st["runtimes"].pop(name)
+                lease = rt.get("lease")
+                if lease and lease in st["leases"]:
+                    st["leases"][lease]["lost"] = True
+                for t in st["tickets"]:
+                    if t.get("grant") == name:
+                        t["grant"] = None
+                log("runtime_lost", "warn", session=name, accel=rt["accel"], lease=lease,
+                    age_h=round((now() - rt.get("created", now())) / 3600, 2))
+
+
+def refresh_usage(force: bool = False) -> None:
+    with locked_state() as st:
+        fresh = now() - st["usage"]["at"] < CFG["usage_cache_s"]
+    if fresh and not force:
+        return
+    u = read_usage()
+    if u is None:
+        return
+    with locked_state() as st:
+        before = mode(st)
+        st["usage"] = {"at": now(), **u}
+        after = mode(st)
+        if before != after:
+            log("mode_changed", "warn", frm=before, to=after, balance=u["balance"], floor=CFG["cu_floor"])
+
+
+def prune(st: dict[str, Any]) -> None:
+    ttl = CFG["ticket_ttl_minutes"] * 60
+    keep = []
+    for t in st["tickets"]:
+        alive = pid_alive(t.get("pid")) or now() - t["last_seen"] < ttl
+        if alive:
+            keep.append(t)
+        else:
+            if t.get("grant") and t["grant"] in st["runtimes"]:
+                st["runtimes"][t["grant"]]["state"] = "warm"
+                st["runtimes"][t["grant"]]["last_used"] = now()
+            log("ticket_expired", "warn", ticket=t["id"], job=t["job"], waited=round(now() - t["created"]))
+    st["tickets"] = keep
+
+
+def queue_of(st: dict[str, Any], cls: str) -> list[dict[str, Any]]:
+    return [t for t in st["tickets"] if t["cls"] == cls]
+
+
+def hand_out_warm(st: dict[str, Any]) -> None:
+    """Give warm runtimes to the earliest waiting tickets that accept them (FIFO)."""
+    for t in st["tickets"]:
+        if t.get("grant"):
+            continue
+        # FIFO per class: only a ticket with no ungranted ticket ahead of it in its class.
+        ahead = [x for x in queue_of(st, t["cls"]) if x["created"] < t["created"] and not x.get("grant")]
+        if ahead:
+            continue
+        for name, rt in st["runtimes"].items():
+            if rt["state"] == "warm" and accepts(t, rt):
+                rt["state"] = "granted"
+                rt["granted_to"] = t["id"]
+                rt["granted_at"] = now()
+                t["grant"] = name
+                log("runtime_granted", ticket=t["id"], job=t["job"], session=name, accel=rt["accel"], reuse=True)
+                break
+
+
+def next_alloc_choice(st: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
+    """Head ticket and accelerator to request next, or None if we must wait."""
+    for cls in ("cpu", "gpu"):
+        q = [t for t in queue_of(st, cls) if not t.get("grant")]
+        if not q:
+            continue
+        head = q[0]
+        if cls == "cpu":
+            bo = st["backoff"].get("412:cpu")
+            if bo and now() < bo["until"]:
+                continue
+            return head, "NONE"
+        live = gpus_live(st)
+        if CFG["max_gpus"] and live >= CFG["max_gpus"]:
+            continue
+        bo = st["backoff"].get("412")
+        # A 412 is lifted early only when a GPU has gone away since it was recorded.
+        if bo and now() < bo["until"] and live >= bo.get("gpus_live", 0):
+            continue
+        for g in gpu_order_for(head):
+            b5 = st["backoff"].get(f"503:{g}")
+            if b5 and now() < b5["until"]:
+                continue
+            return head, g
+    return None
+
+
+def bump(st: dict[str, Any], key: str, bounds: list[int], **extra: Any) -> float:
+    prev = st["backoff"].get(key, {}).get("delay", 0)
+    delay = min(bounds[1], max(bounds[0], prev * 2 if prev else bounds[0]))
+    st["backoff"][key] = {"until": now() + delay, "delay": delay, **extra}
+    return delay
+
+
+def allocate_step() -> bool:
+    """One allocation attempt for the queue head, if allowed. Single POST in flight machine-wide."""
+    with flock(ALLOC_LOCK, blocking=False) as got:
+        if not got:
+            return False
+        refresh_usage()
+        refresh_observed()
+        with locked_state() as st:
+            prune(st)
+            hand_out_warm(st)
+            choice = next_alloc_choice(st)
+            if choice is None:
+                return False
+            head, accel = choice
+            st["seq"] += 1
+            session = f"gate-{'cpu' if accel == 'NONE' else accel.lower()}-{st['seq']}"
+            live = gpus_live(st)
+            tid = head["id"]
+        args = ["new", "-s", session] + (["--high-mem"] if accel == "NONE" else ["--gpu", accel])
+        log("alloc_attempt", ticket=tid, accel=accel, session=session, gpus_live=live)
+        res = colab(args, timeout=300)
+        with locked_state() as st:
+            st["last_alloc"] = {"at": now(), "accel": accel, "rc": res.returncode}
+            ticket = next((t for t in st["tickets"] if t["id"] == tid), None)
+            if res.returncode == 0:
+                endpoint = ""
+                try:
+                    endpoint = json.loads(COLAB_SESSIONS.read_text()).get(session, {}).get("endpoint", "")
+                except Exception:  # noqa: BLE001
+                    pass
+                st["runtimes"][session] = {
+                    "session": session, "endpoint": endpoint, "accel": accel,
+                    "cls": "cpu" if accel == "NONE" else "gpu", "origin": "gateway",
+                    "state": "warm", "lease": None, "created": now(), "last_used": now(),
+                    "last_keepalive": now(),
+                }
+                st["backoff"].pop("412" if accel != "NONE" else "412:cpu", None)
+                st["backoff"].pop(f"503:{accel}", None)
+                st["observed"]["at"] = 0  # force a re-list next time
+                if ticket and not ticket.get("grant"):
+                    st["runtimes"][session].update(state="granted", granted_to=tid, granted_at=now())
+                    ticket["grant"] = session
+                log("alloc_ok", ticket=tid, accel=accel, session=session, endpoint=endpoint,
+                    waited=round(now() - ticket["created"]) if ticket else None)
+                return True
+            kind = classify_failure(res)
+            if kind == "412":
+                key = "412" if accel != "NONE" else "412:cpu"
+                d = bump(st, key, CFG["backoff_412_s"], gpus_live=live)
+                log("alloc_refused", "warn", ticket=tid, accel=accel, code=412, gpus_live=live, backoff_s=d)
+            elif kind in ("503", "timeout", "400"):
+                d = bump(st, f"503:{accel}", CFG["backoff_503_s"])
+                log("alloc_refused", "warn", ticket=tid, accel=accel, code=kind, gpus_live=live, backoff_s=d)
+                if kind == "timeout":
+                    st["observed"]["at"] = 0
+            else:
+                d = bump(st, f"503:{accel}", CFG["backoff_503_s"])
+                log("alloc_error", "error", ticket=tid, accel=accel, err=(res.stderr or "")[-400:], backoff_s=d)
+            return False
+
+
+def median_job_s(st: dict[str, Any]) -> float:
+    d = st["durations"][-30:]
+    if len(d) >= 3:
+        return statistics.median(d)
+    return CFG["default_job_minutes"] * 60
+
+
+def eta_s(st: dict[str, Any], ticket: dict[str, Any]) -> tuple[float, str]:
+    """Rough wait estimate and the reason the ticket is waiting."""
+    if ticket.get("grant"):
+        return 0, "granted"
+    q = [t for t in queue_of(st, ticket["cls"]) if not t.get("grant")]
+    pos = q.index(ticket) if ticket in q else 0
+    held = [r for r in st["runtimes"].values() if r["state"] == "leased" and accepts(ticket, r)]
+    job = median_job_s(st)
+    if held:
+        # The earliest-finishing leases free up first; each later position waits another job length.
+        remaining = sorted(max(60, job - (now() - st["leases"].get(r["lease"], {}).get("acquired", now())))
+                           for r in held)
+        base = remaining[pos % len(remaining)] + job * (pos // len(remaining))
+    else:
+        base = job * pos
+    bo = st["backoff"].get("412") if ticket["cls"] == "gpu" else st["backoff"].get("412:cpu")
+    why = f"position {pos + 1}"
+    if bo and now() < bo["until"]:
+        base = max(base, bo["until"] - now())
+        why += f"; Colab refused another GPU (412) with {bo.get('gpus_live')} live, retry {clock(bo['until'])}"
+    return base, why
+
+
+# --------------------------------------------------------------------------- leases
+
+def new_lease(st: dict[str, Any], ticket: dict[str, Any], mode_: str, pid: int | None) -> dict[str, Any]:
+    session = ticket["grant"]
+    rt = st["runtimes"][session]
+    st["seq"] += 1
+    lid = f"L{st['seq']}"
+    lease = {"id": lid, "job": ticket["job"], "session": session, "accel": rt["accel"],
+             "acquired": now(), "renewed": now(), "pid": pid, "mode": mode_,
+             "waited_s": round(now() - ticket["created"])}
+    st["leases"][lid] = lease
+    rt.update(state="leased", lease=lid, last_used=now())
+    rt.pop("granted_to", None)
+    st["tickets"] = [t for t in st["tickets"] if t["id"] != ticket["id"]]
+    log("lease_acquired", lease=lid, ticket=ticket["id"], job=ticket["job"], session=session,
+        accel=rt["accel"], waited=lease["waited_s"])
+    return lease
+
+
+def finish_lease(st: dict[str, Any], lid: str, *, stop: bool, reason: str) -> str | None:
+    """Return a lease's runtime to the pool (or mark it for stopping). Returns session to stop, if any."""
+    lease = st["leases"].pop(lid, None)
+    if not lease:
+        return None
+    st["durations"] = (st["durations"] + [now() - lease["acquired"]])[-50:]
+    rt = st["runtimes"].get(lease["session"])
+    log("lease_released", lease=lid, job=lease["job"], session=lease["session"], reason=reason,
+        held_s=round(now() - lease["acquired"]), stop=stop)
+    if not rt:
+        return None
+    rt.update(state="warm", lease=None, last_used=now(), last_keepalive=now())
+    wanted = any(accepts(t, rt) and not t.get("grant") for t in st["tickets"])
+    if stop or (mode(st) == "conservative" and not wanted):
+        rt["state"] = "stopping"
+        return rt["session"]
+    hand_out_warm(st)
+    return None
+
+
+def stop_runtime(session: str, reason: str) -> None:
+    res = colab(["stop", "-s", session], timeout=120)
+    with locked_state() as st:
+        st["runtimes"].pop(session, None)
+        st["observed"]["at"] = 0
+    log("runtime_stopped", session=session, reason=reason, rc=res.returncode)
+
+
+# --------------------------------------------------------------------------- commands
+
+def ticket_view(st: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
+    q = [x for x in queue_of(st, t["cls"]) if not x.get("grant")]
+    e, why = eta_s(st, t)
+    return {"ticket": t["id"], "job": t["job"], "class": t["cls"], "gpu_order": gpu_order_for(t) if t["cls"] == "gpu" else [],
+            "position": (q.index(t) + 1) if t in q else 0, "queued": len(q), "waited_s": round(now() - t["created"]),
+            "eta_s": round(e), "eta_at": iso(now() + e), "why": why}
+
+
+def cmd_acquire(a: argparse.Namespace) -> int:
+    """Join the queue (or resume a ticket) and wait for a runtime lease."""
+    pid = os.getpid() if a.timeout != 0 else None
+    with locked_state() as st:
+        prune(st)
+        if a.ticket:
+            t = next((x for x in st["tickets"] if x["id"] == a.ticket), None)
+            if t is None:
+                eprint(f"[colab-gate] ticket {a.ticket} not found (expired after {CFG['ticket_ttl_minutes']}m without a poll?)")
+                return EXIT_USAGE
+        else:
+            cls = "cpu" if a.cpu else "gpu"
+            if a.no_wait and queue_of(st, cls):
+                out = {"status": "busy", "queued": len(queue_of(st, cls))}
+                print(json.dumps(out) if a.json else f"queue busy ({out['queued']} waiting); not joining")
+                return EXIT_TEMPFAIL
+            st["seq"] += 1
+            t = {"id": f"T{st['seq']}", "job": a.job, "cls": cls,
+                 "order": [g.strip().upper() for g in a.gpu_order.split(",")] if a.gpu_order else None,
+                 "created": now(), "last_seen": now(), "pid": pid, "grant": None}
+            bad = [g for g in (t["order"] or []) if g not in GPU_TYPES]
+            if bad:
+                eprint(f"[colab-gate] unknown GPU type(s) {bad}; choose from {GPU_TYPES}")
+                return EXIT_USAGE
+            st["tickets"].append(t)
+            log("ticket_queued", ticket=t["id"], job=a.job, cls=cls, order=t["order"], position=len(queue_of(st, cls)))
+        t["pid"] = pid
+        t["last_seen"] = now()
+        tid = t["id"]
+
+    deadline = None if a.timeout is None or a.timeout < 0 else now() + a.timeout
+    last_line = ""
+    released_on_signal = {"flag": False}
+
+    def _abandon(signum: int, _frame: Any) -> None:
+        with locked_state() as st2:
+            tk = next((x for x in st2["tickets"] if x["id"] == tid), None)
+            if tk:
+                tk["pid"] = None  # keep position for --ticket resume until TTL
+        log("acquire_interrupted", "warn", ticket=tid, signal=signum)
+        released_on_signal["flag"] = True
+        raise SystemExit(130)
+
+    signal.signal(signal.SIGTERM, _abandon)
+    while True:
+        allocate_step()
+        with locked_state() as st:
+            prune(st)
+            hand_out_warm(st)
+            t = next((x for x in st["tickets"] if x["id"] == tid), None)
+            if t is None:
+                eprint(f"[colab-gate] ticket {tid} vanished")
+                return EXIT_ERROR
+            t["last_seen"] = now()
+            if t.get("grant") and t["grant"] in st["runtimes"]:
+                lease = new_lease(st, t, "acquire", None)
+                out = {"status": "leased", "lease": lease["id"], "session": lease["session"], "accel": lease["accel"],
+                       "waited_s": lease["waited_s"], "mode": mode(st)}
+                print(json.dumps(out) if a.json else
+                      f"{lease['session']}\t{lease['accel']}\tlease={lease['id']}\t(waited {mins(lease['waited_s'])})")
+                return EXIT_OK
+            view = ticket_view(st, t)
+            if deadline is not None and now() >= deadline:
+                t["pid"] = None
+                out = {"status": "queued", **view}
+                print(json.dumps(out) if a.json else
+                      f"queued\tticket={tid}\tposition={view['position']}/{view['queued']}\tETA ~{mins(view['eta_s'])}"
+                      f" ({view['why']})")
+                return EXIT_TEMPFAIL
+        line = f"[colab-gate] {tid} waiting: position {view['position']}/{view['queued']}, ETA ~{mins(view['eta_s'])} ({view['why']})"
+        if line != last_line and not a.quiet:
+            eprint(line)
+            last_line = line
+        time.sleep(min(CFG["poll_s"], max(1, (deadline - now()) if deadline else CFG["poll_s"])))
+
+
+def resolve_lease(st: dict[str, Any], lease: str | None, session: str | None) -> str | None:
+    if lease and lease in st["leases"]:
+        return lease
+    if session:
+        for lid, l in st["leases"].items():
+            if l["session"] == session:
+                return lid
+    return None
+
+
+def cmd_release(a: argparse.Namespace) -> int:
+    refresh_usage()
+    with locked_state() as st:
+        lid = resolve_lease(st, a.lease, a.session)
+        if lid is None:
+            if a.session and a.session in st["runtimes"]:
+                eprint(f"[colab-gate] {a.session} has no active lease (state {st['runtimes'][a.session]['state']}); nothing to do")
+                return EXIT_OK
+            eprint("[colab-gate] no such lease. The gateway never stops runtimes it does not manage; "
+                   "use `colab-gate adopt` to hand one over.")
+            return EXIT_USAGE
+        to_stop = finish_lease(st, lid, stop=a.stop, reason="stop" if a.stop else "released")
+    if to_stop:
+        stop_runtime(to_stop, "release --stop" if a.stop else "conservative mode")
+        print(f"released {lid}; stopped {to_stop}")
+    else:
+        print(f"released {lid}; runtime kept for the next queued job")
+    return EXIT_OK
+
+
+def cmd_renew(a: argparse.Namespace) -> int:
+    with locked_state() as st:
+        lid = resolve_lease(st, a.lease, a.session)
+        if not lid:
+            eprint("[colab-gate] no such lease")
+            return EXIT_USAGE
+        st["leases"][lid]["renewed"] = now()
+    print(f"renewed {lid}")
+    return EXIT_OK
+
+
+def cmd_run(a: argparse.Namespace) -> int:
+    """acquire, run CMD with COLAB_SESSION set, then release (also on failure or signal)."""
+    if not a.cmd:
+        eprint("[colab-gate] run needs a command after --")
+        return EXIT_USAGE
+    cmd = a.cmd[1:] if a.cmd and a.cmd[0] == "--" else a.cmd
+    ns = argparse.Namespace(job=a.job, cpu=a.cpu, gpu_order=a.gpu_order, ticket=None, no_wait=False,
+                            timeout=a.timeout, json=True, quiet=a.quiet)
+    import io
+    buf = io.StringIO()
+    real = sys.stdout
+    sys.stdout = buf
+    try:
+        rc = cmd_acquire(ns)
+    finally:
+        sys.stdout = real
+    if rc != EXIT_OK:
+        print(buf.getvalue().strip())
+        return rc
+    info = json.loads(buf.getvalue().strip().splitlines()[-1])
+    lid, session = info["lease"], info["session"]
+    with locked_state() as st:
+        if lid in st["leases"]:
+            st["leases"][lid].update(mode="run", pid=os.getpid())
+    env = dict(os.environ, COLAB_SESSION=session, COLAB_GATE_LEASE=lid, COLAB_GATE_ACCEL=info["accel"])
+    eprint(f"[colab-gate] {lid}: running on {session} ({info['accel']})")
+    proc = subprocess.Popen(cmd, env=env)
+
+    def _fwd(signum: int, _f: Any) -> None:
+        proc.send_signal(signum)
+
+    signal.signal(signal.SIGTERM, _fwd)
+    signal.signal(signal.SIGINT, _fwd)
+    try:
+        rc = proc.wait()
+    finally:
+        with locked_state() as st:
+            to_stop = finish_lease(st, lid, stop=a.stop_after, reason=f"run exited rc={proc.returncode}")
+        if to_stop:
+            stop_runtime(to_stop, "run --stop-after" if a.stop_after else "conservative mode")
+    return rc
+
+
+def cmd_adopt(a: argparse.Namespace) -> int:
+    """Hand a runtime created outside the gateway to the pool (after its job is done)."""
+    refresh_observed(force=True)
+    try:
+        local = json.loads(COLAB_SESSIONS.read_text()).get(a.session)
+    except Exception:  # noqa: BLE001
+        local = None
+    with locked_state() as st:
+        hit = next((x for x in st["observed"]["assignments"] if x["name"] == a.session), None)
+        if not hit or not local:
+            eprint(f"[colab-gate] {a.session} is not a live colab-cli session on this machine")
+            return EXIT_USAGE
+        if a.session in st["runtimes"]:
+            eprint(f"[colab-gate] {a.session} is already managed")
+            return EXIT_OK
+        st["runtimes"][a.session] = {"session": a.session, "endpoint": hit["endpoint"], "accel": hit["accel"],
+                                     "cls": "cpu" if hit["accel"] == "NONE" else "gpu", "origin": "adopted",
+                                     "state": "warm", "lease": None, "created": now(), "last_used": now(),
+                                     "last_keepalive": now()}
+        log("runtime_adopted", session=a.session, accel=hit["accel"], endpoint=hit["endpoint"])
+        hand_out_warm(st)
+    print(f"adopted {a.session} ({hit['accel']}); it now serves the queue")
+    return EXIT_OK
+
+
+def cmd_tick(a: argparse.Namespace) -> int:
+    """Broker housekeeping: reconcile, reclaim idle leases, keep warm runtimes alive, honour the CU floor, allocate."""
+    refresh_usage(force=a.force)
+    refresh_observed(force=True)
+    to_stop: list[tuple[str, str]] = []
+    keepalive: list[str] = []
+    with locked_state() as st:
+        prune(st)
+        m = mode(st)
+        idle_lim = CFG["lease_idle_minutes"] * 60
+        for lid, l in list(st["leases"].items()):
+            if l.get("lost"):
+                st["leases"].pop(lid)
+                log("lease_dropped", "warn", lease=lid, session=l["session"], reason="runtime gone")
+                continue
+            if l["mode"] == "run":
+                if not pid_alive(l.get("pid")):
+                    s = finish_lease(st, lid, stop=False, reason="run process died")
+                    if s:
+                        to_stop.append((s, "conservative mode"))
+                continue
+            last = max(l["renewed"], l["acquired"], colab_session_activity(l["session"]) or 0)
+            if now() - last > idle_lim and not local_process_uses(l["session"]):
+                s = finish_lease(st, lid, stop=False, reason=f"idle {mins(now() - last)}")
+                if s:
+                    to_stop.append((s, "conservative mode"))
+        for name, rt in list(st["runtimes"].items()):
+            if rt["state"] == "granted" and now() - rt.get("granted_at", now()) > CFG["grant_claim_minutes"] * 60:
+                for t in st["tickets"]:
+                    if t.get("grant") == name:
+                        t["grant"] = None
+                rt["state"] = "warm"
+                log("grant_unclaimed", "warn", session=name, ticket=rt.pop("granted_to", None))
+            if rt["state"] != "warm":
+                continue
+            wanted = any(accepts(t, rt) and not t.get("grant") for t in st["tickets"])
+            idle = now() - rt.get("last_used", now())
+            if m == "conservative" and not wanted:
+                rt["state"] = "stopping"
+                to_stop.append((name, f"conservative mode (balance {st['usage'].get('balance')} <= {CFG['cu_floor']})"))
+            elif CFG["warm_max_idle_hours"] and idle > CFG["warm_max_idle_hours"] * 3600 and not wanted:
+                rt["state"] = "stopping"
+                to_stop.append((name, f"idle {mins(idle)} > warm_max_idle_hours"))
+            elif now() - rt.get("last_keepalive", 0) > CFG["keepalive_minutes"] * 60:
+                keepalive.append(name)
+        hand_out_warm(st)
+    for s, why in to_stop:
+        stop_runtime(s, why)
+    for s in keepalive:
+        res = colab(["exec", "-s", s, "--timeout", "120"], stdin="pass\n", timeout=180)
+        with locked_state() as st:
+            if s in st["runtimes"]:
+                st["runtimes"][s]["last_keepalive"] = now()
+        log("keepalive", "info" if res.returncode == 0 else "warn", session=s, rc=res.returncode)
+    allocate_step()
+    if not a.quiet:
+        print("tick ok")
+    return EXIT_OK
+
+
+def cmd_status(a: argparse.Namespace) -> int:
+    refresh_usage()
+    refresh_observed()
+    with locked_state() as st:
+        prune(st)
+        m = mode(st)
+        view = {
+            "mode": m, "cu_floor": CFG["cu_floor"], "balance": st["usage"].get("balance"),
+            "burn_cu_per_h": st["usage"].get("rate"), "usage_at": iso(st["usage"]["at"] or None),
+            "gpus_live": gpus_live(st), "max_gpus": CFG["max_gpus"] or None,
+            "runtimes": [
+                {"session": r["session"], "accel": r["accel"], "state": r["state"], "origin": r["origin"],
+                 "lease": r.get("lease"), "job": st["leases"].get(r.get("lease") or "", {}).get("job"),
+                 "held_s": round(now() - st["leases"][r["lease"]]["acquired"]) if r.get("lease") in st["leases"] else None,
+                 "idle_s": round(now() - r["last_used"]) if r["state"] == "warm" else None,
+                 "age_s": round(now() - r["created"])}
+                for r in st["runtimes"].values()],
+            "foreign": foreign(st),
+            "queue": [ticket_view(st, t) for t in st["tickets"]],
+            "backoff": {k: {"until": iso(v["until"]), **{x: y for x, y in v.items() if x != "until"}}
+                        for k, v in st["backoff"].items() if v["until"] > now()},
+            "median_job_s": round(median_job_s(st)),
+        }
+    if a.json:
+        print(json.dumps(view, indent=1))
+        return EXIT_OK
+    bal = view["balance"]
+    print(f"mode: {m}  (balance {bal if bal is not None else '?'} CU, floor {view['cu_floor']}, "
+          f"burn {view['burn_cu_per_h'] if view['burn_cu_per_h'] is not None else '?'} CU/h)")
+    print(f"GPUs live on the account: {view['gpus_live']}" + (f" (ceiling {view['max_gpus']})" if view["max_gpus"] else ""))
+    print("runtimes:")
+    if not view["runtimes"] and not view["foreign"]:
+        print("  none")
+    for r in view["runtimes"]:
+        detail = (f"leased {r['lease']} to {r['job']} for {mins(r['held_s'])}" if r["state"] == "leased"
+                  else f"warm, idle {mins(r['idle_s'])}" if r["state"] == "warm" else r["state"])
+        print(f"  {r['session']:<16} {r['accel']:<5} {detail}  [{r['origin']}]")
+    for f in view["foreign"]:
+        print(f"  {f['name']:<16} {'CPU' if f['accel'] == 'NONE' else f['accel']:<5} foreign (not managed; never touched)")
+    print("queue:")
+    if not view["queue"]:
+        print("  empty")
+    for q in view["queue"]:
+        state = "granted, waiting for claim" if q["position"] == 0 else f"#{q['position']}/{q['queued']}"
+        print(f"  {q['ticket']:<6} {q['job']:<28} {q['class']} {','.join(q['gpu_order'])}  {state}  "
+              f"waited {mins(q['waited_s'])}  ETA ~{mins(q['eta_s'])}  ({q['why']})")
+    for k, v in view["backoff"].items():
+        print(f"backoff {k}: until {v['until']}" + (f" (refused with {v['gpus_live']} GPU live)" if "gpus_live" in v else ""))
+    return EXIT_OK
+
+
+def cmd_estimate(a: argparse.Namespace) -> int:
+    """Decide GPU-queue vs local render: GPU wins when wait + GPU time < local time."""
+    with locked_state() as st:
+        fake = {"id": "_est", "job": "_est", "cls": "gpu", "order": [g.upper() for g in a.gpu_order.split(",")] if a.gpu_order else None,
+                "created": now() + 1e9}
+        warm = any(r["state"] == "warm" and accepts(fake, r) for r in st["runtimes"].values())
+        st["tickets"].append(fake)
+        wait, why = (0.0, "warm runtime ready") if warm else eta_s(st, fake)
+        st["tickets"].remove(fake)
+    gpu_total = wait + a.gpu_minutes * 60
+    choice = "gpu" if gpu_total < a.local_minutes * 60 else "local"
+    out = {"choice": choice, "gpu_wait_s": round(wait), "gpu_total_s": round(gpu_total),
+           "local_s": round(a.local_minutes * 60), "why": why}
+    print(json.dumps(out) if a.json else
+          f"{choice}: GPU wait ~{mins(wait)} + {a.gpu_minutes:g}m render = ~{mins(gpu_total)} vs local ~{a.local_minutes:g}m ({why})")
+    return EXIT_OK
+
+
+def cmd_cancel(a: argparse.Namespace) -> int:
+    with locked_state() as st:
+        t = next((x for x in st["tickets"] if x["id"] == a.ticket), None)
+        if not t:
+            eprint("[colab-gate] no such ticket")
+            return EXIT_USAGE
+        st["tickets"].remove(t)
+        if t.get("grant") in st["runtimes"]:
+            st["runtimes"][t["grant"]]["state"] = "warm"
+        hand_out_warm(st)
+        log("ticket_cancelled", ticket=t["id"], job=t["job"])
+    print(f"cancelled {a.ticket}")
+    return EXIT_OK
+
+
+def cmd_log(a: argparse.Namespace) -> int:
+    files = sorted(STATE_DIR.glob("events.jsonl.*"), key=lambda p: -int(p.suffix[1:])) + [EVENTS_PATH]
+    since = None
+    if a.since:
+        m = re.fullmatch(r"(\d+)([mhd])", a.since)
+        if not m:
+            eprint("--since takes e.g. 30m, 6h, 2d")
+            return EXIT_USAGE
+        since = now() - int(m.group(1)) * {"m": 60, "h": 3600, "d": 86400}[m.group(2)]
+    rows = []
+    for f in files:
+        if not f.exists():
+            continue
+        for line in f.read_text(errors="replace").splitlines():
+            try:
+                r = json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+            if since and dt.datetime.fromisoformat(r["ts"]).timestamp() < since:
+                continue
+            if a.grep and a.grep not in line:
+                continue
+            rows.append(line)
+    for line in rows[-a.n:]:
+        print(line)
+    return EXIT_OK
+
+
+def cmd_config(a: argparse.Namespace) -> int:
+    print(json.dumps({"config_path": str(CONFIG_PATH), "state_dir": str(STATE_DIR), "colab_bin": COLAB_BIN, **CFG}, indent=1))
+    return EXIT_OK
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="colab-gate", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=VERSION)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def common_acquire(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--job", required=True, help="short label shown in status, e.g. ep1-short01-render")
+        sp.add_argument("--cpu", action="store_true", help="ask for a high-RAM CPU runtime instead of a GPU")
+        sp.add_argument("--gpu-order", help="comma list in preference order, e.g. G4,L4 (default from config)")
+        sp.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
+
+    sp = sub.add_parser("acquire", help="queue for a runtime; prints session name and lease")
+    common_acquire(sp)
+    sp.add_argument("--ticket", help="resume waiting on an existing ticket (keeps your place)")
+    sp.add_argument("--timeout", type=float, default=540, help="seconds to wait before exit 75 with the ticket (default 540; -1 = forever; 0 = one check)")
+    sp.add_argument("--no-wait", action="store_true", help="only succeed if nobody is queued; never join the queue")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_acquire)
+
+    sp = sub.add_parser("run", help="acquire, run a command with $COLAB_SESSION, release afterwards")
+    common_acquire(sp)
+    sp.add_argument("--timeout", type=float, default=-1, help="max seconds to queue (default forever)")
+    sp.add_argument("--stop-after", action="store_true", help="stop the runtime instead of keeping it warm")
+    sp.add_argument("cmd", nargs=argparse.REMAINDER)
+    sp.set_defaults(fn=cmd_run, ticket=None)
+
+    sp = sub.add_parser("release", help="return a lease; the runtime goes to the next queued job or stays warm")
+    sp.add_argument("--lease")
+    sp.add_argument("-s", "--session")
+    sp.add_argument("--stop", action="store_true", help="stop the runtime (use only if it is broken)")
+    sp.set_defaults(fn=cmd_release)
+
+    sp = sub.add_parser("renew", help="mark a lease as still in use")
+    sp.add_argument("--lease")
+    sp.add_argument("-s", "--session")
+    sp.set_defaults(fn=cmd_renew)
+
+    sp = sub.add_parser("adopt", help="hand a runtime created outside the gateway to the pool")
+    sp.add_argument("-s", "--session", required=True)
+    sp.set_defaults(fn=cmd_adopt)
+
+    sp = sub.add_parser("cancel", help="leave the queue")
+    sp.add_argument("--ticket", required=True)
+    sp.set_defaults(fn=cmd_cancel)
+
+    sp = sub.add_parser("estimate", help="GPU queue or local? compares GPU wait + render with local render time")
+    sp.add_argument("--gpu-minutes", type=float, required=True)
+    sp.add_argument("--local-minutes", type=float, required=True)
+    sp.add_argument("--gpu-order")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_estimate)
+
+    sp = sub.add_parser("status", help="holders, queue with ETAs, runtimes, CU balance and mode")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_status)
+
+    sp = sub.add_parser("tick", help="broker housekeeping (the systemd timer runs this every 2 minutes)")
+    sp.add_argument("--force", action="store_true", help="refresh the CU balance now")
+    sp.add_argument("--quiet", action="store_true")
+    sp.set_defaults(fn=cmd_tick)
+
+    sp = sub.add_parser("log", help="print recent gateway events (JSON lines)")
+    sp.add_argument("-n", type=int, default=50)
+    sp.add_argument("--since", help="e.g. 30m, 6h, 2d")
+    sp.add_argument("--grep", help="substring filter, e.g. a lease or ticket id")
+    sp.set_defaults(fn=cmd_log)
+
+    sp = sub.add_parser("config", help="show effective configuration and paths")
+    sp.set_defaults(fn=cmd_config)
+
+    a = p.parse_args(argv)
+    try:
+        return a.fn(a)
+    except KeyboardInterrupt:
+        return 130
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        log("command_failed", "error", cmd=a.cmd, error=repr(exc))
+        eprint(f"[colab-gate] {a.cmd} failed: {exc!r} (see `colab-gate log --grep command_failed`)")
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main())

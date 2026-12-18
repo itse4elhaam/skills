@@ -1,0 +1,9 @@
+[Unit]
+Description=colab-gate broker tick (keep warm Colab runtimes alive, reclaim idle leases, honour CU floor)
+
+[Service]
+Type=oneshot
+Environment=_ZO_DOCTOR=0
+ExecStart=%h/.local/bin/colab-gate tick --quiet
+Nice=10
+TimeoutStartSec=600
