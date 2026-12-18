@@ -44,6 +44,8 @@ ALLOC_LOCK = STATE_DIR / "alloc.lock"
 EVENTS_PATH = STATE_DIR / "events.jsonl"
 # Exists while the CU balance is at or below cu_floor; the manager checks it.
 FLOOR_FLAG = STATE_DIR / "cu-floor-reached.json"
+# One JSON line per event the manager must hear about (GPU swaps, CU floor). The manager reads it.
+NOTICES_PATH = STATE_DIR / "manager-notices.jsonl"
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -90,6 +92,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "\\bffmpeg\\b[^|;&]*-(c(odec)?:v|vcodec)\\s+(libx26[45]|h264_qsv|hevc_qsv|h264_vaapi|hevc_vaapi|prores\\w*|qtrle|libvpx\\S*|libaom\\S*|libsvtav1)",
         "\\bblender\\b[^|;&]*\\s-b\\b",
     ],
+    # Auto-swap (manager ruling, Dec 19): stop an idle runtime of these types when no
+    # queued or leased job accepts it, nothing has used it for swap_min_idle_minutes,
+    # and a ready ticket wants a type Colab refuses because of the account's GPU cap.
+    # Never a G4, never anything leased or granted.
+    "swap_types": ["L4", "T4"],
+    "swap_min_idle_minutes": 3,
+    # After a swap, wait this long for the wanted GPU before asking for a swap type again.
+    "swap_regrab_minutes": 20,
     # GPU types that can only be released with --user-confirmed.
     "confirm_release": ["G4"],
     # Send a trivial execution to warm (idle) runtimes this often so Colab's
@@ -457,6 +467,16 @@ def refresh_usage(force: bool = False) -> None:
     floor_flag(u.get("balance"))
 
 
+def notify_manager(event: str, text: str, **fields: Any) -> None:
+    """Durable one-line notice for the manager thread (it reads manager-notices.jsonl)."""
+    try:
+        NOTICES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with NOTICES_PATH.open("a") as fh:
+            fh.write(json.dumps({"ts": iso(now()), "event": event, "text": text, **fields}) + "\n")
+    except OSError:
+        pass
+
+
 def floor_flag(balance: float | None) -> None:
     """Durable signal for the manager: a flag file exists while balance <= cu_floor."""
     if balance is None:
@@ -467,6 +487,7 @@ def floor_flag(balance: float | None) -> None:
             FLOOR_FLAG.write_text(json.dumps({"balance": balance, "floor": CFG["cu_floor"], "at": iso(now()),
                                               "note": "CU balance reached the floor; Elhaam has not decided the policy below it"}) + "\n")
             log("cu_floor_reached", "error", balance=balance, floor=CFG["cu_floor"], flag=str(FLOOR_FLAG))
+            notify_manager("cu_floor_reached", f"Colab CU balance {balance} reached the {CFG['cu_floor']} floor; Elhaam has not set a policy below it.")
     elif FLOOR_FLAG.exists():
         FLOOR_FLAG.unlink()
         log("cu_floor_cleared", balance=balance, floor=CFG["cu_floor"])
@@ -538,8 +559,12 @@ def next_alloc_choice(st: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
         # A 412 is lifted early only when a GPU has gone away since it was recorded.
         if bo and now() < bo["until"] and live >= bo.get("gpus_live", 0):
             continue
+        swap = st.get("swap")
+        hold_swap_types = bool(swap) and now() - swap["at"] < CFG["swap_regrab_minutes"] * 60
         for t in q:
             for g in gpu_order_for(t):
+                if hold_swap_types and g in CFG["swap_types"]:
+                    continue  # a swap freed the cap for another type; give it swap_regrab_minutes
                 b5 = st["backoff"].get(f"503:{g}")
                 if b5 and now() < b5["until"]:
                     continue
@@ -596,6 +621,10 @@ def allocate_step() -> bool:
                 if ticket and not ticket.get("grant"):
                     st["runtimes"][session].update(state="granted", granted_to=tid, granted_at=now())
                     ticket["grant"] = session
+                if st.get("swap") and accel not in CFG["swap_types"]:
+                    sw = st.pop("swap")
+                    log("swap_completed", session=session, accel=accel, after_s=round(now() - sw["at"]), swapped=sw["session"])
+                    notify_manager("swap_completed", f"Got the {accel} ({session}) {mins(now() - sw['at'])} after swapping out {sw['session']}.")
                 log("alloc_ok", ticket=tid, accel=accel, session=session, endpoint=endpoint,
                     waited=round(now() - ticket["created"]) if ticket else None)
                 return True
@@ -718,6 +747,37 @@ def finish_lease(st: dict[str, Any], lid: str, *, stop: bool, reason: str) -> st
         rt["state"] = "stopping"
         return rt["session"]
     hand_out_warm(st)
+    return None
+
+
+def swap_candidate(st: dict[str, Any]) -> tuple[str, dict[str, Any], str] | None:
+    """An idle swap-type runtime to stop so a ready ticket's GPU type fits under Colab's cap, or None.
+
+    All must hold: (a) no queued ticket or lease accepts the runtime, (b) nothing local or remote
+    has used it for swap_min_idle_minutes, (c) a ready GPU ticket wants a type that is not live and
+    Colab is refusing GPUs for the account cap (412), (d) the runtime is an idle L4/T4: never a G4,
+    never leased or granted."""
+    if st.get("swap"):
+        return None
+    bo = st["backoff"].get("412")
+    if not bo or bo.get("gpus_live", 0) < gpus_live(st):
+        return None
+    live_types = {r["accel"] for r in st["runtimes"].values() if r["state"] != "stopping"}
+    wants = [t for t in queue_of(st, "gpu") if not t.get("grant") and t.get("ready", True)
+             and not set(gpu_order_for(t)) & live_types]
+    if not wants:
+        return None
+    for name, rt in st["runtimes"].items():
+        if rt["state"] != "warm" or rt.get("lease") or rt["accel"] not in CFG["swap_types"]:
+            continue
+        if rt["accel"] in CFG["confirm_release"]:
+            continue
+        if any(accepts(t, rt) for t in st["tickets"]):
+            continue
+        last = max(rt.get("last_used", 0), colab_session_activity(name) or 0)
+        if now() - last < CFG["swap_min_idle_minutes"] * 60 or local_process_uses(name):
+            continue
+        return name, wants[0], rt["accel"]
     return None
 
 
@@ -1053,6 +1113,25 @@ def cmd_tick(a: argparse.Namespace) -> int:
                 log("keepalive_stopped", session=name, accel=rt["accel"], idle=round(idle), grace=round(grace),
                     note="queue empty and no render work; Colab's idle disconnect will drop it")
         hand_out_warm(st)
+        swap_out = swap_candidate(st)
+        if swap_out:
+            name, t, accel_rt = swap_out
+            st["runtimes"][name]["state"] = "stopping"
+            st["swap"] = {"at": now(), "session": name, "accel": accel_rt, "for": t["id"], "job": t["job"],
+                          "wants": gpu_order_for(t)}
+            st["backoff"].pop("412", None)  # the cap slot is being freed for the wanted type
+            to_stop.append((name, f"swap: idle {accel_rt} nobody can use, freeing the GPU slot for {t['id']} ({'/'.join(gpu_order_for(t))})"))
+            log("gpu_swap", "warn", session=name, accel=accel_rt, ticket=t["id"], job=t["job"], wants=gpu_order_for(t))
+            notify_manager("gpu_swap", f"Stopped idle {accel_rt} {name} (no job could use it) so {t['id']} {t['job']} can get a {'/'.join(gpu_order_for(t))}.",
+                           session=name, ticket=t["id"])
+        sw = st.get("swap")
+        if sw and now() - sw["at"] >= CFG["swap_regrab_minutes"] * 60 and not sw.get("regrab_logged"):
+            sw["regrab_logged"] = True
+            log("swap_regrab_allowed", "warn", swapped=sw["session"], wants=sw["wants"],
+                note=f"no {'/'.join(sw['wants'])} within {CFG['swap_regrab_minutes']}m; swap types may be requested again")
+            if any(t["cls"] == "gpu" and not t.get("grant") and set(gpu_order_for(t)) & set(CFG["swap_types"]) for t in st["tickets"]):
+                notify_manager("swap_regrab", f"No {'/'.join(sw['wants'])} within {CFG['swap_regrab_minutes']} min of the swap; re-acquiring an L4 for the queue.")
+            st.pop("swap", None)
     for s, why in to_stop:
         stop_runtime(s, why)
     for s in keepalive:
@@ -1091,6 +1170,7 @@ def cmd_status(a: argparse.Namespace) -> int:
                         for k, v in st["backoff"].items() if v["until"] > now()},
             "median_job_s": round(median_job_s(st)),
             "local_render": bool(CFG["local_render"]), "cu_floor_reached": FLOOR_FLAG.exists(),
+            "swap": st.get("swap"),
         }
     if a.json:
         print(json.dumps(view, indent=1))
@@ -1102,6 +1182,9 @@ def cmd_status(a: argparse.Namespace) -> int:
     print("local renders: " + ("allowed" if CFG["local_render"] else "OFF (Colab only; `colab-gate policy local-render=on` to lift)"))
     if FLOOR_FLAG.exists():
         print(f"CU FLOOR REACHED: see {FLOOR_FLAG}")
+    if view.get("swap"):
+        sw = view["swap"]
+        print(f"swap: stopped {sw['session']} ({sw['accel']}) {mins(now() - sw['at'])} ago for {sw['for']}, waiting for {'/'.join(sw['wants'])}")
     print("runtimes:")
     if not view["runtimes"] and not view["foreign"]:
         print("  none")
