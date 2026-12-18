@@ -17,7 +17,7 @@ Other skills own the rest. Follow each at its step:
 
 - `impeccable` in Read mode. The world is pinned to this kit, so skip the concept seed and world choice; the craft floor still applies.
 - `unslop` for all copy, and `twelve-hour-time` for clock times.
-- `~/.agents/skills/neon-review/SKILL.md`, the gate before the page leaves the machine.
+- `~/.agents/skills/neon-review/SKILL.md`, only when Elhaam explicitly asks for a Neon review.
 - `postplan-html-default` for checking, uploading and updating on Postplan.
 
 The CLI is `~/.agents/skills/longread/scripts/longread`, written `longread` below (Node, global `playwright`, headless Chrome). `longread --help` lists its commands.
@@ -59,6 +59,6 @@ House voice:
 
 Done when check prints READY, first-viewport passes, and every material finish-review finding is fixed or declined with a reason you can state.
 
-## 5. Review and publish
+## 5. Publish
 
-`longread extract <page.html>` prints the reading-order text for the Neon review. Run the review, then publish through `postplan-html-default`. Any edit after Neon passes means `check` and Neon again.
+Publish through `postplan-html-default`. When Elhaam explicitly asks for a Neon review, `longread extract <page.html>` prints the reading-order text to send it.

@@ -188,7 +188,7 @@ async function cmdCheck(args) {
   if (json) console.log(JSON.stringify({ file: abs, fails, warns, results }, null, 1));
   else {
     for (const r of results) console.log(`${r.level.padEnd(4)}  ${r.msg}`);
-    console.log(`\n${fails ? 'NOT READY' : 'READY'}: ${fails} fail, ${warns} warn. Next: impeccable first-viewport and detect, then the Neon review.`);
+    console.log(`\n${fails ? 'NOT READY' : 'READY'}: ${fails} fail, ${warns} warn. Next: impeccable first-viewport and detect, then publish.`);
   }
   process.exit(fails ? 1 : 0);
 }
@@ -285,7 +285,7 @@ async function cmdExtract(args) {
 
 // ---------- main ----------
 const [cmd, ...rest] = process.argv.slice(2);
-const usage = 'usage: longread <new|check|extract> …\n  new <out.html> [--title "…"] [--force]   copy the template\n  check <page.html> [--json]                headless checks at 390 and 1440 px\n  extract <page.html>                       reading-order text for the Neon review';
+const usage = 'usage: longread <new|check|extract> …\n  new <out.html> [--title "…"] [--force]   copy the template\n  check <page.html> [--json]                headless checks at 390 and 1440 px\n  extract <page.html>                       reading-order text for a requested Neon review';
 if (cmd === 'new') cmdNew(rest);
 else if (cmd === 'check') cmdCheck(rest).catch(e => die(e.stack || String(e)));
 else if (cmd === 'extract') cmdExtract(rest).catch(e => die(e.stack || String(e)));

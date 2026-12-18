@@ -49,4 +49,4 @@ Postplan serves one HTML file, or a folder for multi-page drafts. It allows inli
 
 ## Neon text
 
-`longread extract` gives the Neon review the reading-order text from one 1440px viewport. Chart labels appear once, from the visible SVG; a naive walk of the DOM reads each chart twice. Explorer readouts are listed, and deep dives are open.
+When Elhaam asks for a Neon review, `longread extract` gives it the reading-order text from one 1440px viewport. Chart labels appear once, from the visible SVG; a naive walk of the DOM reads each chart twice. Explorer readouts are listed, and deep dives are open.
