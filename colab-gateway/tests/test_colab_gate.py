@@ -259,6 +259,97 @@ class GateTest(unittest.TestCase):
         self.assertIn("[s01]", r.stdout)
         self.assertIn("colab_stop_blocked", self.gate("log").stdout)
 
+    def _guard(self):
+        guard = HERE.parent / "scripts" / "colab-guard"
+        gate_sh = self.tmp / "colab-gate"
+        gate_sh.write_text(f"#!/bin/sh\nexec {sys.executable} {GATE} \"$@\"\n")
+        gate_sh.chmod(0o755)
+        env = dict(self.env, COLAB_GUARD_REAL=self.env["COLAB_GATE_COLAB_BIN"], COLAB_GUARD_GATE=str(gate_sh))
+        return lambda *a: subprocess.run([str(guard), *a], env=env, text=True, capture_output=True, timeout=30)
+
+    def test_guard_routes_legacy_colab_new_through_the_queue(self) -> None:
+        run = self._guard()
+        # A queued job is ahead; the cap is 1 GPU and a foreign L4 holds it.
+        self.set_world(gpu_cap=1, assignments=[{"name": "s03ui", "endpoint": "ep-f", "accel": "L4"}])
+        first = json.loads(self.gate("acquire", "--job", "first", "--gpu-order", "L4", "--timeout", "0", "--json").stdout)
+        r = run("new", "-s", "farm-1", "--gpu", "g4")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("412", r.stderr)
+        r = run("new", "-s", "farm-1", "--gpu", "G4")  # a retry keeps the same ticket
+        names = [q for q in self.status()["queue"] if q["job"] == "colab-new:farm-1"]
+        self.assertEqual(len(names), 1)
+        self.assertEqual(names[0]["position"], 2)
+        # The foreign GPU goes away: the head ticket is served first, then the named one gets its own name.
+        self.set_world(assignments=[], gpu_cap=99)
+        self.assertEqual(self.gate("acquire", "--job", "first", "--ticket", first["ticket"], "--timeout", "10", "--json").returncode, 0)
+        r = run("new", "-s", "farm-1", "--gpu", "G4")
+        for _ in range(20):
+            if r.returncode == 0:
+                break
+            time.sleep(0.4)
+            r = run("new", "-s", "farm-1", "--gpu", "G4")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("farm-1", [a["name"] for a in self.w()["assignments"]])
+        self.assertEqual(run("new", "-s", "tpu-1", "--tpu", "V5E1").returncode, 3)
+
+    def test_local_render_policy_switch_and_classifier(self) -> None:
+        cmd = "REELX_FRAMES=local python3 scripts/vstore.py render --project p --version v --output /dev/shm/x.mp4"
+        self.assertEqual(self.gate("local-ok", "--command", cmd).returncode, 0)  # default: allowed
+        self.assertEqual(self.gate("policy", "local-render=off").stdout.strip(), "local-render=off")
+        r = self.gate("local-ok", "--command", cmd)
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("REFUSED", r.stderr)
+        for bad in ("npx remotion render src/index.ts Main out.mp4",
+                    "node_modules/.bin/remotion render b C o.mp4 --frames=0-9",
+                    "ffmpeg -i a.mp4 -vf scale=1080:1920 -c:v libx264 -crf 18 o.mp4",
+                    "python3 truedevs/projects/x/render_reel_x.py --reel a --size 1080 --local",
+                    "blender -b scene.blend -a"):
+            self.assertEqual(self.gate("local-ok", "--command", bad, "--quiet").returncode, 3, bad)
+        for ok in ("python3 scripts/vstore.py render --project p --version v --output o.mp4",
+                   "ffprobe -v error o.mp4", "ffmpeg -i a.mp4 -c copy b.mp4", "git status",
+                   "COLAB_SESSIONS=a,b python3 render.py --draft"):
+            self.assertEqual(self.gate("local-ok", "--command", ok).returncode, 0, ok)
+        self.assertEqual(self.gate("local-ok", "--quiet").returncode, 3)  # "may I render locally?" -> no
+        self.assertIn("local renders: OFF", self.gate("status").stdout)
+        self.assertEqual(self.gate("policy", "local-render=on").stdout.strip(), "local-render=on")
+        self.assertEqual(self.gate("local-ok", "--command", cmd).returncode, 0)
+        self.assertEqual(self.gate("policy", "local-render=maybe").returncode, 2)
+        log = self.gate("log", "-n", "200").stdout
+        self.assertIn("policy_changed", log)
+        self.assertIn("local_render_refused", log)
+
+    def test_prioritize_until_ready_and_g4_only_head_does_not_block_l4(self) -> None:
+        self.set_world(gpu_cap=1, assignments=[{"name": "s03ui", "endpoint": "ep-f", "accel": "L4"}])
+        t28 = json.loads(self.gate("acquire", "--job", "short01", "--gpu-order", "G4,L4", "--timeout", "0", "--json").stdout)
+        t31 = json.loads(self.gate("acquire", "--job", "full", "--gpu-order", "G4", "--timeout", "0", "--json").stdout)
+        r = self.gate("prioritize", "--ticket", t31["ticket"], "--reason", "test", "--until-ready")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        q = {x["ticket"]: x for x in self.status()["queue"]}
+        self.assertEqual(q[t31["ticket"]]["position"], 1)
+        self.assertFalse(q[t31["ticket"]]["ready"])
+        # G4 has no capacity; an L4 frees up. Not-ready, G4-only T31 must not stop short01 getting the L4.
+        self.set_world(assignments=[], gpu_cap=99, unavailable=["G4"])
+        r = self.gate("acquire", "--job", "short01", "--ticket", t28["ticket"], "--timeout", "10", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["accel"], "L4")
+        # T31 still holds the head place and gets the next G4 once ready.
+        self.set_world(unavailable=[])
+        self.assertEqual(self.gate("ready", "--ticket", t31["ticket"]).returncode, 0)
+        r = self.gate("acquire", "--job", "full", "--ticket", t31["ticket"], "--timeout", "10", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["accel"], "G4")
+
+    def test_cu_floor_flag_file_for_the_manager(self) -> None:
+        self.set_world(balance=499.0)
+        self.gate("tick", "--force", "--quiet")
+        flag = self.tmp / "state" / "cu-floor-reached.json"
+        self.assertTrue(flag.exists())
+        self.assertIn("cu_floor_reached", self.gate("log").stdout)
+        self.assertIn("CU FLOOR REACHED", self.gate("status").stdout)
+        self.set_world(balance=900.0)
+        self.gate("tick", "--force", "--quiet")
+        self.assertFalse(flag.exists())
+
     def test_idle_runtime_keeps_pings_while_work_runs_then_stops_pings_never_stops_vm(self) -> None:
         cfg = json.loads(self.cfg.read_text())
         cfg.update(idle_grace_minutes=0, idle_grace_in_window_minutes=0, keepalive_minutes=0)

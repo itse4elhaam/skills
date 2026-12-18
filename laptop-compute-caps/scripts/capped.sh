@@ -56,6 +56,17 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -gt 0 ] || usage 2
+# Colab-only rendering (colab-gate policy local-render=off): refuse local renders here too.
+# The classifier lives in colab-gate; a missing gate or any error other than exit 3 allows.
+gate=${COLAB_GATE_BIN:-$(command -v colab-gate 2>/dev/null || true)}
+if [ -n "$gate" ]; then
+  render_env=''
+  [ -n "${REELX_FRAMES:-}" ] && render_env+="REELX_FRAMES=$REELX_FRAMES "
+  [ -n "${LOCAL_RENDER:-}" ] && render_env+="LOCAL_RENDER=$LOCAL_RENDER "
+  gate_rc=0
+  timeout 10 "$gate" local-ok --command "${render_env}capped.sh -- $*" || gate_rc=$?
+  [ "$gate_rc" -ne 3 ] || die "refused: local rendering is off (render on Colab through colab-gate)"
+fi
 if [ -n "$want_cpus" ]; then
   [[ $want_cpus =~ ^[1-9][0-9]*$ ]] || die "--cpus wants a positive integer, got '$want_cpus'"
 fi

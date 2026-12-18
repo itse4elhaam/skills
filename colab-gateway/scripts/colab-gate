@@ -42,6 +42,8 @@ STATE_PATH = STATE_DIR / "state.json"
 STATE_LOCK = STATE_DIR / "state.lock"
 ALLOC_LOCK = STATE_DIR / "alloc.lock"
 EVENTS_PATH = STATE_DIR / "events.jsonl"
+# Exists while the CU balance is at or below cu_floor; the manager checks it.
+FLOOR_FLAG = STATE_DIR / "cu-floor-reached.json"
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -74,6 +76,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "render_patterns": [
         "vstore\\.py\\s+render", "render[\\w-]*\\.(py|mjs|sh)", "remotion", "\\bffmpeg\\b",
         "proto_fanout\\.py", "colab_batch", "capped\\.sh", "\\bblender\\b", "colab(-gate)?\\s+(exec|run|upload|download)",
+    ],
+    # Local rendering switch. false = Colab only: `colab-gate local-ok` refuses
+    # local render commands (pre-exec hooks, capped.sh and the content pipeline's
+    # local fallback ask it). Flip with `colab-gate policy local-render=on|off`.
+    "local_render": True,
+    # Command patterns that count as a local render when local_render is false.
+    "local_render_patterns": [
+        "\\bREELX_FRAMES=local\\b",
+        "\\bLOCAL_RENDER=1\\b",
+        "render[\\w-]*\\.(py|mjs|sh)\\b[^|;&]*\\s--local\\b",
+        "\\bremotion(\\.cmd)?\\s+render\\b",
+        "\\bffmpeg\\b[^|;&]*-(c(odec)?:v|vcodec)\\s+(libx26[45]|h264_qsv|hevc_qsv|h264_vaapi|hevc_vaapi|prores\\w*|qtrle|libvpx\\S*|libaom\\S*|libsvtav1)",
+        "\\bblender\\b[^|;&]*\\s-b\\b",
     ],
     # GPU types that can only be released with --user-confirmed.
     "confirm_release": ["G4"],
@@ -439,6 +454,22 @@ def refresh_usage(force: bool = False) -> None:
         after = mode(st)
         if before != after:
             log("mode_changed", "warn", frm=before, to=after, balance=u["balance"], floor=CFG["cu_floor"])
+    floor_flag(u.get("balance"))
+
+
+def floor_flag(balance: float | None) -> None:
+    """Durable signal for the manager: a flag file exists while balance <= cu_floor."""
+    if balance is None:
+        return
+    if balance <= CFG["cu_floor"]:
+        if not FLOOR_FLAG.exists():
+            FLOOR_FLAG.parent.mkdir(parents=True, exist_ok=True)
+            FLOOR_FLAG.write_text(json.dumps({"balance": balance, "floor": CFG["cu_floor"], "at": iso(now()),
+                                              "note": "CU balance reached the floor; Elhaam has not decided the policy below it"}) + "\n")
+            log("cu_floor_reached", "error", balance=balance, floor=CFG["cu_floor"], flag=str(FLOOR_FLAG))
+    elif FLOOR_FLAG.exists():
+        FLOOR_FLAG.unlink()
+        log("cu_floor_cleared", balance=balance, floor=CFG["cu_floor"])
 
 
 def prune(st: dict[str, Any]) -> None:
@@ -463,10 +494,11 @@ def queue_of(st: dict[str, Any], cls: str) -> list[dict[str, Any]]:
 def hand_out_warm(st: dict[str, Any]) -> None:
     """Give warm runtimes to the earliest waiting tickets that accept them (FIFO)."""
     for t in st["tickets"]:
-        if t.get("grant"):
-            continue
+        if t.get("grant") or t.get("name") or not t.get("ready", True):
+            continue  # a fixed session name (legacy `colab new -s NAME`) needs a fresh VM; not-ready keeps its place only
         # FIFO per class: only a ticket with no ungranted ticket ahead of it in its class.
-        ahead = [x for x in queue_of(st, t["cls"]) if x["created"] < t["created"] and not x.get("grant")]
+        ahead = [x for x in queue_of(st, t["cls"]) if x["created"] < t["created"] and not x.get("grant")
+                 and not x.get("name") and x.get("ready", True) and accepts_any(x, t, st)]
         if ahead:
             continue
         for name, rt in st["runtimes"].items():
@@ -479,10 +511,18 @@ def hand_out_warm(st: dict[str, Any]) -> None:
                 break
 
 
+def accepts_any(ahead: dict[str, Any], t: dict[str, Any], st: dict[str, Any]) -> bool:
+    """Would a warm runtime that `t` accepts also suit the earlier ticket `ahead`? (G4-only tickets don't block L4 hand-outs.)"""
+    return any(accepts(ahead, rt) and accepts(t, rt) for rt in st["runtimes"].values() if rt["state"] == "warm")
+
+
 def next_alloc_choice(st: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
-    """Head ticket and accelerator to request next, or None if we must wait."""
+    """Ticket and accelerator to request next, or None if we must wait.
+
+    FIFO, but a ticket that is not ready, or whose preferred GPU types are all in
+    503 backoff, does not stop a later ticket from asking for a type it accepts."""
     for cls in ("cpu", "gpu"):
-        q = [t for t in queue_of(st, cls) if not t.get("grant")]
+        q = [t for t in queue_of(st, cls) if not t.get("grant") and t.get("ready", True)]
         if not q:
             continue
         head = q[0]
@@ -498,11 +538,12 @@ def next_alloc_choice(st: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
         # A 412 is lifted early only when a GPU has gone away since it was recorded.
         if bo and now() < bo["until"] and live >= bo.get("gpus_live", 0):
             continue
-        for g in gpu_order_for(head):
-            b5 = st["backoff"].get(f"503:{g}")
-            if b5 and now() < b5["until"]:
-                continue
-            return head, g
+        for t in q:
+            for g in gpu_order_for(t):
+                b5 = st["backoff"].get(f"503:{g}")
+                if b5 and now() < b5["until"]:
+                    continue
+                return t, g
     return None
 
 
@@ -528,7 +569,7 @@ def allocate_step() -> bool:
                 return False
             head, accel = choice
             st["seq"] += 1
-            session = f"gate-{'cpu' if accel == 'NONE' else accel.lower()}-{st['seq']}"
+            session = head.get("name") or f"gate-{'cpu' if accel == 'NONE' else accel.lower()}-{st['seq']}"
             live = gpus_live(st)
             tid = head["id"]
         args = ["new", "-s", session] + (["--high-mem"] if accel == "NONE" else ["--gpu", accel])
@@ -651,7 +692,7 @@ def new_lease(st: dict[str, Any], ticket: dict[str, Any], mode_: str, pid: int |
     lid = f"L{st['seq']}"
     lease = {"id": lid, "job": ticket["job"], "session": session, "accel": rt["accel"],
              "acquired": now(), "renewed": now(), "pid": pid, "mode": mode_,
-             "waited_s": round(now() - ticket["created"]), "owner": ticket.get("owner")}
+             "waited_s": round(now() - ticket.get("created_orig", ticket["created"])), "owner": ticket.get("owner")}
     st["leases"][lid] = lease
     rt.update(state="leased", lease=lid, last_used=now())
     rt.pop("granted_to", None)
@@ -694,7 +735,7 @@ def ticket_view(st: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
     q = [x for x in queue_of(st, t["cls"]) if not x.get("grant")]
     e, why = eta_s(st, t)
     return {"ticket": t["id"], "job": t["job"], "class": t["cls"], "gpu_order": gpu_order_for(t) if t["cls"] == "gpu" else [],
-            "position": (q.index(t) + 1) if t in q else 0, "queued": len(q), "waited_s": round(now() - t["created"]),
+            "position": (q.index(t) + 1) if t in q else 0, "queued": len(q), "waited_s": round(now() - t.get("created_orig", t["created"])), "ready": t.get("ready", True),
             "eta_s": round(e), "eta_at": iso(now() + e), "why": why}
 
 
@@ -708,8 +749,18 @@ def cmd_acquire(a: argparse.Namespace) -> int:
             if t is None:
                 eprint(f"[colab-gate] ticket {a.ticket} not found (expired after {CFG['ticket_ttl_minutes']}m without a poll?)")
                 return EXIT_USAGE
+        elif getattr(a, "name", None) and any(x.get("name") == a.name for x in st["tickets"]):
+            t = next(x for x in st["tickets"] if x.get("name") == a.name)  # resume: one ticket per session name
+        elif getattr(a, "name", None) and a.name in st["runtimes"] and st["runtimes"][a.name].get("lease") in st["leases"]:
+            rt = st["runtimes"][a.name]
+            out = {"status": "leased", "lease": rt["lease"], "session": a.name, "accel": rt["accel"], "waited_s": 0, "mode": mode(st)}
+            print(json.dumps(out) if a.json else f"{a.name}\t{rt['accel']}\tlease={rt['lease']}\t(already yours)")
+            return EXIT_OK
         else:
             cls = "cpu" if a.cpu else "gpu"
+            if getattr(a, "name", None) and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", a.name):
+                eprint(f"[colab-gate] invalid session name {a.name!r}")
+                return EXIT_USAGE
             if a.no_wait and queue_of(st, cls):
                 out = {"status": "busy", "queued": len(queue_of(st, cls))}
                 print(json.dumps(out) if a.json else f"queue busy ({out['queued']} waiting); not joining")
@@ -717,13 +768,15 @@ def cmd_acquire(a: argparse.Namespace) -> int:
             st["seq"] += 1
             t = {"id": f"T{st['seq']}", "job": a.job, "cls": cls,
                  "order": [g.strip().upper() for g in a.gpu_order.split(",")] if a.gpu_order else None,
-                 "created": now(), "last_seen": now(), "pid": pid, "grant": None, "owner": caller_owner(a)}
+                 "created": now(), "last_seen": now(), "pid": pid, "grant": None, "owner": caller_owner(a),
+                 **({"name": a.name} if getattr(a, "name", None) else {})}
             bad = [g for g in (t["order"] or []) if g not in GPU_TYPES]
             if bad:
                 eprint(f"[colab-gate] unknown GPU type(s) {bad}; choose from {GPU_TYPES}")
                 return EXIT_USAGE
             st["tickets"].append(t)
-            log("ticket_queued", ticket=t["id"], job=a.job, cls=cls, order=t["order"], position=len(queue_of(st, cls)))
+            log("ticket_queued", ticket=t["id"], job=a.job, cls=cls, order=t["order"], position=len(queue_of(st, cls)),
+                name=t.get("name"))
         t["pid"] = pid
         t["last_seen"] = now()
         tid = t["id"]
@@ -1037,6 +1090,7 @@ def cmd_status(a: argparse.Namespace) -> int:
             "backoff": {k: {"until": iso(v["until"]), **{x: y for x, y in v.items() if x != "until"}}
                         for k, v in st["backoff"].items() if v["until"] > now()},
             "median_job_s": round(median_job_s(st)),
+            "local_render": bool(CFG["local_render"]), "cu_floor_reached": FLOOR_FLAG.exists(),
         }
     if a.json:
         print(json.dumps(view, indent=1))
@@ -1045,6 +1099,9 @@ def cmd_status(a: argparse.Namespace) -> int:
     print(f"mode: {m}  (balance {bal if bal is not None else '?'} CU, floor {view['cu_floor']}, "
           f"burn {view['burn_cu_per_h'] if view['burn_cu_per_h'] is not None else '?'} CU/h)")
     print(f"GPUs live on the account: {view['gpus_live']}" + (f" (ceiling {view['max_gpus']})" if view["max_gpus"] else ""))
+    print("local renders: " + ("allowed" if CFG["local_render"] else "OFF (Colab only; `colab-gate policy local-render=on` to lift)"))
+    if FLOOR_FLAG.exists():
+        print(f"CU FLOOR REACHED: see {FLOOR_FLAG}")
     print("runtimes:")
     if not view["runtimes"] and not view["foreign"]:
         print("  none")
@@ -1127,6 +1184,96 @@ def cmd_log(a: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def local_render_match(command: str) -> str | None:
+    for pat in CFG["local_render_patterns"]:
+        if re.search(pat, command):
+            return pat
+    return None
+
+
+def cmd_local_ok(a: argparse.Namespace) -> int:
+    """Exit 0 if this local work may run, 3 if it is a local render while local rendering is off."""
+    if CFG["local_render"]:
+        return EXIT_OK
+    if a.command is not None:
+        pat = local_render_match(a.command)
+        if pat is None:
+            return EXIT_OK
+    else:
+        pat = "(caller asked to render locally)"
+    log("local_render_refused", "warn", what=(a.command or a.what or "")[:300], pattern=pat, cwd=os.getcwd())
+    if not a.quiet:
+        eprint("[colab-gate] REFUSED: local rendering is off (Elhaam's rule: render only on Colab).\n"
+               "  Run the render on a Colab runtime from the queue instead, e.g.\n"
+               "    colab-gate run --job <name> [--cpu | --gpu-order G4,L4] -- <command using $COLAB_SESSION>\n"
+               "  or the pipeline's Colab path (no --local / REELX_FRAMES=local).\n"
+               "  Only Elhaam lifts this: colab-gate policy local-render=on")
+    return EXIT_REFUSED
+
+
+def cmd_prioritize(a: argparse.Namespace) -> int:
+    """Move a queued ticket to the head of its class queue (only on Elhaam's or the manager's say-so)."""
+    with locked_state() as st:
+        prune(st)
+        t = next((x for x in st["tickets"] if x["id"] == a.ticket), None)
+        if t is None:
+            eprint(f"[colab-gate] ticket {a.ticket} not found")
+            return EXIT_USAGE
+        q = queue_of(st, t["cls"])
+        before = q.index(t) + 1
+        t["created_orig"] = t.get("created_orig", t["created"])
+        t["created"] = min(x["created"] for x in q) - 1
+        if a.until_ready:
+            t["ready"] = False
+        st["tickets"].sort(key=lambda x: x["created"])
+        log("ticket_prioritized", "warn", ticket=t["id"], job=t["job"], before=before, reason=a.reason,
+            by=os.environ.get("T3CODE_THREAD_ID") or os.environ.get("USER"))
+        print(f"{t['id']} moved from #{before} to #1 of {len(q)} ({t['cls']})"
+              + ("; it is skipped until `colab-gate ready --ticket " + t["id"] + "`" if a.until_ready else ""))
+    return EXIT_OK
+
+
+def cmd_ready(a: argparse.Namespace) -> int:
+    """Mark a queued ticket ready (or not) to take a runtime; a not-ready ticket keeps its place but is skipped."""
+    with locked_state() as st:
+        prune(st)
+        t = next((x for x in st["tickets"] if x["id"] == a.ticket), None)
+        if t is None:
+            eprint(f"[colab-gate] ticket {a.ticket} not found")
+            return EXIT_USAGE
+        t["ready"] = not a.no
+        t["last_seen"] = now()
+        log("ticket_ready", ticket=t["id"], job=t["job"], ready=t["ready"])
+        print(f"{t['id']} ready={'yes' if t['ready'] else 'no'}")
+    return EXIT_OK
+
+
+def cmd_policy(a: argparse.Namespace) -> int:
+    """Show or set policy switches stored in the config file."""
+    changes: dict[str, Any] = {}
+    for item in a.set or []:
+        key, _, val = item.partition("=")
+        if key != "local-render" or val not in ("on", "off"):
+            eprint(f"[colab-gate] unknown setting {item!r}; supported: local-render=on|off")
+            return EXIT_USAGE
+        changes["local_render"] = val == "on"
+    if changes:
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            cfg = json.loads(CONFIG_PATH.read_text())
+        except FileNotFoundError:
+            cfg = {}
+        before = {k: cfg.get(k, DEFAULT_CONFIG[k]) for k in changes}
+        cfg.update(changes)
+        tmp = CONFIG_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cfg, indent=1) + "\n")
+        os.replace(tmp, CONFIG_PATH)
+        CFG.update(changes)
+        log("policy_changed", "warn", before=before, after=changes, by=os.environ.get("T3CODE_THREAD_ID") or os.environ.get("USER"))
+    print(f"local-render={'on' if CFG['local_render'] else 'off'}")
+    return EXIT_OK
+
+
 def cmd_config(a: argparse.Namespace) -> int:
     print(json.dumps({"config_path": str(CONFIG_PATH), "state_dir": str(STATE_DIR), "colab_cmd": COLAB_CMD[:2], **CFG}, indent=1))
     return EXIT_OK
@@ -1151,13 +1298,14 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--timeout", type=float, default=540, help="seconds to wait before exit 75 with the ticket (default 540; -1 = forever; 0 = one check)")
     sp.add_argument("--no-wait", action="store_true", help="only succeed if nobody is queued; never join the queue")
     sp.add_argument("--json", action="store_true")
+    sp.add_argument("--name", help="create the runtime under this session name (used by the colab guard for legacy `colab new -s NAME`)")
     sp.set_defaults(fn=cmd_acquire)
 
     sp = sub.add_parser("run", help="acquire, run a command with $COLAB_SESSION, release afterwards")
     common_acquire(sp)
     sp.add_argument("--timeout", type=float, default=-1, help="max seconds to queue (default forever)")
     sp.add_argument("cmd", nargs=argparse.REMAINDER)
-    sp.set_defaults(fn=cmd_run, ticket=None)
+    sp.set_defaults(fn=cmd_run, ticket=None, name=None)
 
     sp = sub.add_parser("release", help="return a lease; the runtime goes to the next queued job or stays warm")
     sp.add_argument("--lease")
@@ -1202,6 +1350,27 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--since", help="e.g. 30m, 6h, 2d")
     sp.add_argument("--grep", help="substring filter, e.g. a lease or ticket id")
     sp.set_defaults(fn=cmd_log)
+
+    sp = sub.add_parser("local-ok", help="exit 0 if local work may run; 3 if it is a local render while local rendering is off")
+    sp.add_argument("--command", help="the full command line to classify (pre-exec hooks, capped.sh)")
+    sp.add_argument("--what", help="label for the log when no command is given")
+    sp.add_argument("--quiet", action="store_true")
+    sp.set_defaults(fn=cmd_local_ok)
+
+    sp = sub.add_parser("prioritize", help="move a queued ticket to the head of its queue (manager decision)")
+    sp.add_argument("--ticket", required=True)
+    sp.add_argument("--reason", required=True, help="who decided and why; goes to the log")
+    sp.add_argument("--until-ready", action="store_true", help="hold the head place but skip the ticket until `colab-gate ready`")
+    sp.set_defaults(fn=cmd_prioritize)
+
+    sp = sub.add_parser("ready", help="mark a queued ticket ready (or --no) to take the next runtime")
+    sp.add_argument("--ticket", required=True)
+    sp.add_argument("--no", action="store_true")
+    sp.set_defaults(fn=cmd_ready)
+
+    sp = sub.add_parser("policy", help="show or set switches, e.g. `colab-gate policy local-render=off`")
+    sp.add_argument("set", nargs="*", metavar="KEY=VALUE")
+    sp.set_defaults(fn=cmd_policy)
 
     sp = sub.add_parser("config", help="show effective configuration and paths")
     sp.set_defaults(fn=cmd_config)
