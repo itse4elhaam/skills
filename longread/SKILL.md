@@ -47,6 +47,8 @@ House voice:
 
 - Story first: what happened, then how, then what it means for the reader.
 - A number carries its unit, date and source. A caption says where the data comes from and what is missing.
+- Data goes in visuals; text gives opinion, analysis and observation (Elhaam, 2026-12-19: "every data should be shown through good visuals"). Don't write number-heavy sentences or tables of figures. Put the numbers in bars, stat tiles, timelines or charts, and let the prose say what they mean. Under each visual, one plain caption line says how sure the finding is (solid, a lean, too few to tell) and why.
+- Data books and study pages follow the same rule and must be readable on their own. Start with the short answer, put a question in each heading, and define every term on first use. Leave out file paths, IDs, column names, p-values and placeholders like "(a data file)". He found a data book written as "organised text" unreadable.
 - The part that applies the story to the reader says it is your reading, not the source's words.
 - A quote points at its moment: a `cite` with a timestamp, or a watch card that opens the video there.
 
