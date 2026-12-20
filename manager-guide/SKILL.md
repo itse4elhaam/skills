@@ -33,7 +33,7 @@ The delegate sorts every thread it touches into one of three buckets and reports
 
 - **Needs you:** a thread that is waiting on his decision, confirmation, review or publish step. Name the decision in one line.
 - **Done:** the work landed or the question was answered. Settle it with `t3_thread_organize` `action: "settle"`.
-- **Reference:** finished but worth keeping, such as plans, research and drafts he will reuse. Settle it and give it a group.
+- **Reference:** finished but worth keeping, such as plans, research and drafts he will reuse. Settle it. Assign a group only when he explicitly asks to group threads.
 
 Judge a thread by its last assistant message, not its title. A thread whose last message announces work it never finished belongs under **Needs you**.
 
@@ -68,7 +68,7 @@ Every thread change writes to T3's 4.6 GB state database. Make bulk changes in b
 
 ## Groups
 
-Every thread in a group must share the group's exact `id`, `name` and `icon`. If they differ, the sidebar splits into lookalike groups.
+Assign, change, or create a group only when Elhaam explicitly asks to group threads (except the VE auto-snooze workflow above). Every thread in a group must share the group's exact `id`, `name` and `icon`. If they differ, the sidebar splits into lookalike groups.
 
 | Group | id | Icon (lucide) | What belongs here |
 |---|---|---|---|
