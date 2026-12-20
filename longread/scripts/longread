@@ -120,6 +120,48 @@ function domChecks() {
   charts.forEach((c, i) => {
     if (c.querySelector('svg.cw') && !c.querySelector('svg.cn')) add('WARN', `chart ${i + 1} has no phone version (svg.cn); check its text size at 390px`);
   });
+  const visibleSvgs = [...document.querySelectorAll('svg')].filter(s => s.getBoundingClientRect().width > 0);
+  visibleSvgs.forEach((svg, i) => {
+    const sr = svg.getBoundingClientRect();
+    const lines = [];
+    svg.querySelectorAll('text').forEach(t => {
+      const tspans = [...t.querySelectorAll('tspan')].filter(ts => ts.textContent.trim());
+      const parts = tspans.length > 1 ? tspans : [t];
+      parts.forEach(el => {
+        const txt = el.textContent.trim();
+        if (!txt) return;
+        const b = el.getBoundingClientRect();
+        if (!b.width && !b.height) return;
+        lines.push({ txt, cx: (b.left + b.right) / 2, cy: (b.top + b.bottom) / 2 });
+      });
+    });
+    const cardRects = [...svg.querySelectorAll('rect')].filter(r => {
+      if (r.classList.contains('hit')) return false;
+      const b = r.getBoundingClientRect();
+      return b.width >= 80 && b.height >= 45 && !(b.width > sr.width * 0.92 && b.height > sr.height * 0.92);
+    });
+    let textHeavyCards = 0;
+    cardRects.forEach(r => {
+      const b = r.getBoundingClientRect();
+      const inside = lines.filter(l => l.cx >= b.left && l.cx <= b.right && l.cy >= b.top && l.cy <= b.bottom);
+      const words = inside.reduce((n, l) => n + l.txt.split(/\s+/).filter(Boolean).length, 0);
+      if (inside.length >= 3 || (inside.length >= 2 && words >= 6) || words >= 10) textHeavyCards++;
+    });
+    const bulletLines = lines.filter(l => /^[•▪▸◦–-]\s+/.test(l.txt)).length;
+    if (textHeavyCards >= 2) {
+      add('WARN', `svg ${i + 1} looks like text-in-boxes (${textHeavyCards} card rects with multi-line or prose text): use HTML components (ol.steps, .row, .ba), a quantitative chart, or an editorial drawing`);
+    } else if (bulletLines >= 2) {
+      add('WARN', `svg ${i + 1} contains ${bulletLines} bulleted text lines: set structured text in HTML components (ol.steps, .row, .ba) or draw an editorial illustration`);
+    }
+  });
+  [...document.querySelectorAll('figure.diagram img')].forEach((img, i) => {
+    if (!img.complete || img.naturalWidth === 0) add('FAIL', `illustration ${i + 1} failed to load`);
+    if (!img.getAttribute('alt') || !img.getAttribute('alt').trim()) add('WARN', `illustration ${i + 1} is missing descriptive alt text`);
+    const src = img.getAttribute('src') || '';
+    if (/^data:image\/png;base64,/i.test(src) && src.length > 260000) {
+      add('WARN', `illustration ${i + 1} embeds a large PNG data URI (~${Math.round(src.length * 0.75 / 1024)} KiB): compress to WebP or JPEG`);
+    }
+  });
   return out;
 }
 
