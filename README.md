@@ -10,6 +10,7 @@ AI agent skills for code review, Git workflows, documentation, and structured da
 
 | Skill | Description |
 |---|---|
+| **agent-board** | Coordinate multiple people's coding agents asynchronously on a shared repo using one GitHub Issue board, zero-token webhook or ETag wakeups, all-threads roll-calls, clean seam handoffs, and a copy-pasteable teammate onboarding packet. User-invoked. |
 | **uninterrupted-work** | Protect the active desktop during testing and verification. Use only the sidebar browser for T3 Code UI work. |
 | **show-agent-flow** | Audit a codebase or agent setup's entry files, rules, skills, hooks, and prose routing. Maps the routing state machine as a state chart and reports dead routes, conflicting triggers, missing fallbacks, loops, and contradictions. |
 | **find-culprit** | Trace one agent decision (a rejected item, a label, a sentence, a tool or model choice, a skipped step) back to what in the system caused it. Returns a causal chain with `path:line@sha` evidence that separates instructions, code, data and model discretion, lists masked causes and instruction conflicts, and names the smallest verified change that would flip the decision. |
