@@ -56,6 +56,18 @@
       "timeout_s": 5
     }
   ],
+  "local_ci": {
+    "_doc": "Repos whose pre-push hook posts a `local-ci` commit status after every check passed on that commit. local-ci-merge refuses to merge their PRs until the PR head has a green `local-ci`; base-branch-push refuses direct pushes to their base branches. Add a repo here only once its hook posts the status.",
+    "context": "local-ci",
+    "repos": [
+      "TrueDevs-Inc/vsl-studio-v2"
+    ],
+    "base_branches": [
+      "main",
+      "dev"
+    ],
+    "gh_timeout_s": 6
+  },
   "rules": [
     {
       "id": "colab-stop",
@@ -119,6 +131,20 @@
       "overridable": true,
       "why": "A password attempt (sudo -S, sshpass) against this host already failed. Repeating it with the same secret can lock the account.",
       "instead": "Stop and get a fresh secret: ask Elhaam through request_secret (delivery: file). A secret file newer than the failure unblocks the next attempt. Never retry with the same file."
+    },
+    {
+      "id": "local-ci-merge",
+      "check": "local_ci_merge",
+      "overridable": true,
+      "why": "This repo's PRs merge only after its pre-push hook has posted a green `local-ci` status on the PR's head commit, because GitHub Actions does not run there and nothing else shows the checks passed.",
+      "instead": "Check out the PR branch and run `pnpm ci:local` (it runs every check and posts `local-ci`), push a fix if a check fails, then merge. If the PR's author must merge it first (for example the PR that adds `local-ci`), leave it to them or the GitHub web UI."
+    },
+    {
+      "id": "base-branch-push",
+      "check": "base_branch_push",
+      "overridable": true,
+      "why": "A direct push to this repo's base branch lands code with no PR, no review and no `local-ci` status.",
+      "instead": "Push a feature branch, open a PR, let its pre-push hook post `local-ci`, and merge the PR."
     }
   ]
 }

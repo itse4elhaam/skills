@@ -2,6 +2,7 @@
 Run: python3 -m unittest discover -s agent-guardrails/tests"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -168,6 +169,153 @@ class GuardTest(unittest.TestCase):
         finally:
             gate.unlink()
         self.assertEqual(self.check("ffmpeg -i a.mov -c:v libx264 out.mp4").returncode, 0, "missing gate allows")
+
+
+MOCK_GH = """#!/bin/sh
+# Mock gh: logs its args; `pr view [N]` prints $MOCK_GH_DIR/pr-<N|current>.json, `api graphql` prints node.json.
+echo "$*" >> "$MOCK_GH_DIR/calls.log"
+if [ "$1" = pr ] && [ "$2" = view ]; then
+  case "$3" in -*|"") n=current ;; *) n=$3 ;; esac
+  f="$MOCK_GH_DIR/pr-$n.json"
+  [ -f "$f" ] || { echo "no pull requests found for $n" >&2; exit 1; }
+  /bin/cat "$f"; exit 0
+fi
+if [ "$1" = api ] && [ "$2" = graphql ]; then /bin/cat "$MOCK_GH_DIR/node.json"; exit 0; fi
+exit 0
+"""
+VSL = "TrueDevs-Inc/vsl-studio-v2"
+
+
+def _pr(number: int, *statuses: tuple[str, str]) -> str:
+    return json.dumps({"number": number, "headRefOid": "abc123def4567890",
+                       "statusCheckRollup": [{"__typename": "StatusContext", "context": c, "state": s}
+                                             for c, s in statuses]
+                       + [{"__typename": "CheckRun", "name": "CI", "conclusion": "FAILURE"}]})
+
+
+class LocalCiMergeTest(unittest.TestCase):
+    """local-ci-merge and base-branch-push, against throwaway git repos and a mock gh. Nothing reaches GitHub."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = Path(tempfile.mkdtemp(prefix="agent-guard-localci-"))
+        cls.mock = cls.tmp / "gh"
+        cls.mock.mkdir()
+        cls.bin = cls.tmp / "bin"
+        cls.bin.mkdir()
+        (cls.bin / "gh").write_text(MOCK_GH)
+        (cls.bin / "gh").chmod(0o755)
+        git = shutil.which("git")
+        assert git
+        (cls.bin / "git").symlink_to(git)
+        cls.nogh = cls.tmp / "nogh"
+        cls.nogh.mkdir()
+        (cls.nogh / "git").symlink_to(git)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        cls.env = dict(clean, PATH=str(cls.bin), MOCK_GH_DIR=str(cls.mock),
+                       AGENT_GUARD_STATE_DIR=str(cls.tmp / "state"), AGENT_GUARD_PROC=str(cls.tmp / "proc"))
+        cls.scoped = cls._repo("vsl", f"git@github.com:{VSL}.git", "feat")
+        cls.scoped_dev = cls._repo("vsl-dev", f"https://github.com/{VSL}.git", "dev")
+        cls.other = cls._repo("other", "git@github.com:itse4elhaam/skills.git", "main")
+        (cls.mock / "pr-55.json").write_text(_pr(55))
+        (cls.mock / "pr-56.json").write_text(_pr(56, ("local-ci", "FAILURE")))
+        (cls.mock / "pr-57.json").write_text(_pr(57, ("other", "SUCCESS"), ("local-ci", "SUCCESS")))
+        (cls.mock / "pr-current.json").write_text(_pr(58))
+        (cls.mock / "node.json").write_text(json.dumps(
+            {"data": {"node": {"number": 55, "repository": {"nameWithOwner": VSL}}}}))
+
+    @classmethod
+    def _repo(cls, name: str, url: str, branch: str) -> Path:
+        d = cls.tmp / name
+        d.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        for args in (["init", "-q", "-b", branch], ["remote", "add", "origin", url],
+                     ["-c", "user.email=t@e", "-c", "user.name=t", "-c", "commit.gpgsign=false",
+                      "commit", "-q", "--allow-empty", "-m", "init"]):
+            subprocess.run(["git", *args], cwd=d, env=env, check=True, capture_output=True)
+        return d
+
+    def setUp(self) -> None:
+        (self.mock / "calls.log").unlink(missing_ok=True)
+
+    def check(self, cmd: str, cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(GUARD), "check", "--cwd", str(cwd), "--", cmd],
+                              env=env or self.env, text=True, capture_output=True, timeout=30)
+
+    def gh_calls(self) -> list[str]:
+        log = self.mock / "calls.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def assertBlocked(self, rule: str, cmd: str, cwd: Path, env: dict | None = None) -> str:
+        r = self.check(cmd, cwd, env)
+        self.assertEqual(r.returncode, 2, f"{cmd!r} should be blocked\n{r.stderr}")
+        self.assertIn(f"BLOCKED ({rule})", r.stderr)
+        self.assertIn("Instead:", r.stderr)
+        return r.stderr
+
+    def assertAllowed(self, cmd: str, cwd: Path) -> None:
+        r = self.check(cmd, cwd)
+        self.assertEqual(r.returncode, 0, f"{cmd!r} should be allowed\n{r.stderr}")
+
+    def test_blocks_gh_pr_merge_without_green_local_ci(self) -> None:
+        err = self.assertBlocked("local-ci-merge", "gh pr merge 55 --squash --delete-branch", self.scoped)
+        self.assertIn("missing", err)
+        self.assertIn("failure", self.assertBlocked("local-ci-merge", "gh pr merge 56 --merge", self.scoped))
+        self.assertBlocked("local-ci-merge", "gh pr merge", self.scoped)  # current branch's PR
+        self.assertBlocked("local-ci-merge", "gh pr merge --auto --squash 55", self.scoped)
+        self.assertBlocked("local-ci-merge", "gh pr merge --admin -b 'ship it' 55", self.scoped)
+        self.assertBlocked("local-ci-merge", f"cd {self.scoped} && gh pr merge 55", Path.home())
+
+    def test_blocks_scoped_repo_named_from_elsewhere(self) -> None:
+        self.assertBlocked("local-ci-merge", f"gh pr merge https://github.com/{VSL}/pull/55", self.other)
+        self.assertBlocked("local-ci-merge", f"gh pr merge 55 -R {VSL}", self.other)
+        self.assertBlocked("local-ci-merge", f"gh pr merge 55 --repo={VSL.lower()}", self.other)
+        self.assertIn(f"--repo {VSL.lower()}", self.gh_calls()[-1])
+
+    def test_blocks_api_and_graphql_merges(self) -> None:
+        self.assertBlocked("local-ci-merge", f"gh api -X PUT repos/{VSL}/pulls/55/merge -f merge_method=squash",
+                           self.other)
+        self.assertBlocked("local-ci-merge", "gh api --method PUT 'repos/{owner}/{repo}/pulls/55/merge'", self.scoped)
+        self.assertBlocked("local-ci-merge", f"curl -s -X PUT -H 'Authorization: Bearer x' "
+                           f"https://api.github.com/repos/{VSL}/pulls/55/merge", self.other)
+        self.assertBlocked("local-ci-merge", "gh api graphql -f query='mutation { mergePullRequest(input: "
+                           "{pullRequestId: \"PR_kwDOabc\"}) { clientMutationId } }'", self.other)
+        self.assertIn("id=PR_kwDOabc", "\n".join(self.gh_calls()))
+        self.assertBlocked("local-ci-merge", "gh api graphql -f query=@merge.graphql -F id=$PR_ID "
+                           "-f op=enablePullRequestAutoMerge", self.scoped)
+
+    def test_allows_green_local_ci_other_repos_and_non_merges(self) -> None:
+        self.assertAllowed("gh pr merge 57 --squash", self.scoped)
+        self.assertAllowed(f"gh pr merge https://github.com/{VSL}/pull/57", self.other)
+        self.assertAllowed("gh pr merge 3 --squash", self.other)
+        self.assertAllowed("gh pr merge 55 -R itse4elhaam/skills", self.scoped)
+        self.assertAllowed("gh pr merge 55 --disable-auto", self.scoped)
+        self.assertAllowed(f"gh api repos/{VSL}/pulls/55/merge", self.other)  # GET: is it merged?
+        self.assertAllowed("gh pr view 55 --json state", self.scoped)
+        self.assertAllowed("git commit -m 'gh pr merge 55 is now guarded'", self.scoped)
+        self.assertAllowed("echo gh pr merge 55", self.scoped)
+        self.assertAllowed("AGENT_GUARD_CONFIRMED=local-ci-merge gh pr merge 55", self.scoped)
+        self.assertEqual([c for c in self.gh_calls() if "pr view 3 " in c], [], "other repos never query GitHub")
+
+    def test_unverifiable_merge_is_blocked(self) -> None:
+        env = dict(self.env, PATH=str(self.nogh))
+        err = self.assertBlocked("local-ci-merge", "gh pr merge 55", self.scoped, env)
+        self.assertIn("unconfirmed", err)
+        self.assertIn("unconfirmed", self.assertBlocked("local-ci-merge", "gh pr merge 99", self.scoped))
+
+    def test_base_branch_push(self) -> None:
+        for cmd in ("git push origin dev", "git push origin HEAD:dev", "git push -f origin +feat:refs/heads/main",
+                    "git push origin --delete dev", "git push --all origin",
+                    f"git push git@github.com:{VSL}.git main"):
+            with self.subTest(cmd=cmd):
+                self.assertBlocked("base-branch-push", cmd, self.scoped)
+        self.assertBlocked("base-branch-push", "git push", self.scoped_dev)
+        self.assertBlocked("base-branch-push", f"git -C {self.scoped_dev} push", Path.home())
+        for cmd in ("git push origin feat", "git push -u origin feat", "git push", "git push --dry-run origin dev",
+                    "git push origin --tags", "AGENT_GUARD_CONFIRMED=base-branch-push git push origin dev"):
+            with self.subTest(cmd=cmd):
+                self.assertAllowed(cmd, self.scoped)
+        self.assertAllowed("git push origin main", self.other)
 
 
 class CredentialRetryTest(unittest.TestCase):
