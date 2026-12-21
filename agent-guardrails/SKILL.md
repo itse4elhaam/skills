@@ -27,8 +27,21 @@ Overridable rules print an override: prefix the command with `AGENT_GUARD_CONFIR
 | `t3-state-db` | writes to `~/.t3/userdata/state*.sqlite` and `server-owner.sqlite`. Use `sqlite3 -readonly` |
 | `colab-only-render` | delegated to `colab-gate local-ok`, which owns those patterns |
 | `credential-retry` | a second `sudo -S` / `sshpass` attempt against a host after one failed, until a secret file newer than the failure exists. Get a fresh one through `request_secret` (delivery: file) |
+| `local-ci-merge` | merging a PR in a `local_ci.repos` repo (in `rules.json`) unless the PR's head commit has a green `local-ci` status: `gh pr merge` (by number, URL, branch, `-R`, or the current branch), `gh api -X PUT .../pulls/N/merge`, the same PUT through `curl`/`wget`/`http`, and GraphQL `mergePullRequest`/`enablePullRequestAutoMerge`. It asks GitHub through `gh pr view`; when it cannot confirm, it blocks |
+| `base-branch-push` | `git push` onto a `local_ci.base_branches` branch (`main`, `dev`) of a `local_ci.repos` repo, including `HEAD:dev`, `--delete`, `--all` and pushes by URL |
 
 It reads commands the way the shell does: through `&&`, `;`, pipes, `$(...)`, `bash -c`, `eval`, heredocs fed to a shell, wrappers such as `sudo`/`timeout`/`env`, `cd` earlier in the line, and `~`/`$HOME`. Quoted text such as commit messages and `echo` arguments is not a command and passes.
+
+## The local-ci merge gate
+
+Repos in `rules.json` `local_ci.repos` post a `local-ci` commit status from their pre-push hook once every check passed on that exact commit (TrueDevs-Inc/vsl-studio-v2: `.husky/pre-push`, `scripts/local-ci-status.sh`). The two rules above keep agents on this machine from merging around it. When blocked, run `pnpm ci:local` on the PR branch, which reruns the checks and posts `local-ci`, then merge. Add a repo to `local_ci.repos` only after its hook posts the status, or every merge there will block.
+
+The guard sees only shell commands that agents on this machine run through a hooked host. It cannot see:
+
+- merges in the GitHub web UI, or from any other machine (teammates and their agents);
+- merge tools that are not shell commands, such as T3 Code's `pull_request_merge` and GitHub MCP connectors;
+- merges inside a script file or a program (Python, Node, Octokit), and `gh` aliases;
+- hosts without the agent-guard hook. Claude Code, Codex, OpenCode and pi load it. Antigravity (Gemini) does not as of 22 Dec 2026, and T3 threads on it can still merge.
 
 ## After a command runs
 

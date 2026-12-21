@@ -551,11 +551,250 @@ def check_credential_retry(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
     return None
 
 
+
+# --------------------------------------------------------------------------- local-ci merge gate
+# Repos listed in rules.json "local_ci.repos" post a `local-ci` commit status from their pre-push hook once
+# every check passed on that commit. Merging a PR whose head has no green `local-ci`, or pushing straight to
+# a base branch, skips that proof. The guard sees shell commands only: web-UI merges, other machines, MCP
+# merge tools and merges inside scripts or programs are out of its reach (see SKILL.md).
+
+GH_REPO_RE = re.compile(r"github\.com[:/]+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+PR_URL_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)")
+MERGE_PATH_RE = re.compile(r"(?:^|/)repos/([^/\s]+/[^/\s]+)/pulls/(\d+)/merge/?(?:\?|$)")
+GQL_MERGE_RE = re.compile(r"\b(mergePullRequest|enablePullRequestAutoMerge)\b")
+GQL_ID_RE = re.compile(r"pullRequestId\s*:\s*\\?\"([A-Za-z0-9_=-]+)\\?\"")
+GH_PR_MERGE_VALUE_OPTS = {"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject",
+                          "-A", "--author-email", "--match-head-commit"}
+GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
+PUSH_VALUE_OPTS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--signed", "--recurse-submodules"}
+
+
+def _lc_cfg(cfg: dict) -> dict:
+    lc = cfg.get("local_ci") or {}
+    return {"context": lc.get("context", "local-ci"), "repos": {r.lower() for r in lc.get("repos", [])},
+            "base_branches": set(lc.get("base_branches", ["main", "master", "dev"])),
+            "timeout": float(lc.get("gh_timeout_s", 6))}
+
+
+def _run(argv: list[str], cwd: str, timeout: float) -> subprocess.CompletedProcess | None:
+    exe = shutil.which(argv[0])
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, *argv[1:]], cwd=cwd if os.path.isdir(cwd) else None, capture_output=True,
+                              text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _repo_of_url(url: str) -> str | None:
+    m = GH_REPO_RE.search(url.strip())
+    return m.group(1).lower() if m else None
+
+
+def _cwd_remotes(cwd: str) -> dict[str, str]:
+    """{remote name: owner/repo} for the git checkout at cwd (GitHub remotes only)."""
+    r = _run(["git", "-C", cwd, "remote", "-v"], cwd, 5)
+    out: dict[str, str] = {}
+    if r and r.returncode == 0:
+        for line in r.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                repo = _repo_of_url(parts[1])
+                if repo:
+                    out.setdefault(parts[0], repo)
+    return out
+
+
+def _cwd_scoped(cwd: str, lc: dict) -> str | None:
+    return next((r for r in _cwd_remotes(cwd).values() if r in lc["repos"]), None)
+
+
+def _verify_pr(lc: dict, cwd: str, repo: str | None, pr: str | None) -> str | None:
+    """None when the PR head has a green local-ci status, otherwise why not."""
+    argv = ["gh", "pr", "view", *([pr] if pr else []), *(["--repo", repo] if repo else []),
+            "--json", "number,headRefOid,statusCheckRollup"]
+    r = _run(argv, cwd, lc["timeout"])
+    label = f"{repo or 'this repo'}#{pr or '(current branch)'}"
+    if r is None:
+        return f"could not ask GitHub for {label}'s head commit (gh missing or timed out), so local-ci is unconfirmed"
+    if r.returncode != 0:
+        return f"`gh pr view` failed for {label} ({(r.stderr or r.stdout).strip()[:160]}), so local-ci is unconfirmed"
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        return f"unreadable `gh pr view` output for {label}, so local-ci is unconfirmed"
+    sha = str(data.get("headRefOid", ""))[:12]
+    label = f"{repo or 'this repo'}#{data.get('number', pr or '?')}"
+    states = [str(c.get("state", "")).upper() for c in data.get("statusCheckRollup") or []
+              if c.get("context") == lc["context"]]
+    if "SUCCESS" in states:
+        return None
+    seen = states[0].lower() if states else "missing"
+    return f"{label} head {sha} has no green `{lc['context']}` status ({seen})"
+
+
+def _gh_pr_merge(cfg: dict, ctx: Ctx, argv: list[str], lc: dict) -> str | None:
+    if len(argv) < 3 or argv[1] != "pr" or argv[2] != "merge":
+        return None
+    args = argv[3:]
+    if "--disable-auto" in args:
+        return None
+    repo, pr, i = None, None, 0
+    while i < len(args):
+        a = args[i]
+        if a in GH_PR_MERGE_VALUE_OPTS:
+            if a in ("-R", "--repo") and i + 1 < len(args):
+                repo = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("--repo="):
+            repo = a.split("=", 1)[1]
+        elif not a.startswith("-") and pr is None:
+            pr = a
+        i += 1
+    if pr:
+        m = PR_URL_RE.search(pr)
+        if m:
+            repo, pr = m.group(1), m.group(2)
+    if repo and "$" not in repo:
+        repo = repo.lower().removeprefix("https://github.com/").removeprefix("github.com/")
+        if repo not in lc["repos"]:
+            return None
+        return _verify_pr(lc, ctx.cwd, repo, pr)
+    scoped = _cwd_scoped(ctx.cwd, lc)
+    if not scoped:
+        return None
+    return _verify_pr(lc, ctx.cwd, None if repo else scoped, pr)
+
+
+def _method_is_put(argv: list[str]) -> bool:
+    for i, a in enumerate(argv):
+        if a in ("-X", "--method", "--request") and i + 1 < len(argv) and argv[i + 1].upper() == "PUT":
+            return True
+        if a.upper() in ("-XPUT", "--METHOD=PUT", "--REQUEST=PUT", "PUT"):
+            return True
+    return False
+
+
+def _api_merge(cfg: dict, ctx: Ctx, argv: list[str], lc: dict) -> str | None:
+    """REST merge (`gh api -X PUT repos/O/R/pulls/N/merge`, or curl/wget/http to api.github.com)."""
+    word = base(argv[0])
+    if not (word in ("curl", "wget", "http", "https", "xh") or (word == "gh" and argv[1:2] == ["api"])):
+        return None
+    for a in argv[1:]:
+        m = MERGE_PATH_RE.search(a.split("api.github.com", 1)[-1])
+        if not m:
+            continue
+        if not _method_is_put(argv):
+            return None  # GET only asks whether the PR is merged
+        repo, pr = m.group(1).lower(), m.group(2)
+        if "{owner}" in repo or "{repo}" in repo or "$" in repo:
+            scoped = _cwd_scoped(ctx.cwd, lc)
+            return _verify_pr(lc, ctx.cwd, scoped, pr) if scoped else None
+        return _verify_pr(lc, ctx.cwd, repo, pr) if repo in lc["repos"] else None
+    return None
+
+
+def _graphql_merge(cfg: dict, ctx: Ctx, argv: list[str], lc: dict) -> str | None:
+    if base(argv[0]) != "gh" or argv[1:3] != ["api", "graphql"]:
+        return None
+    text = " ".join(argv) + " " + " ".join(b for line, b in ctx.bodies if "gh" in line)
+    if not GQL_MERGE_RE.search(text):
+        return None
+    node = None
+    m = GQL_ID_RE.search(text)
+    if m:
+        node = m.group(1)
+    else:
+        for a in argv:
+            for key in ("id=", "pullRequestId=", "prId=", "pr=", "pullRequest="):
+                if a.startswith(key) and "$" not in a:
+                    node = a.split("=", 1)[1]
+    if node:
+        q = ('query($id:ID!){node(id:$id){... on PullRequest{number repository{nameWithOwner}}}}')
+        r = _run(["gh", "api", "graphql", "-f", f"query={q}", "-f", f"id={node}"], ctx.cwd, lc["timeout"])
+        try:
+            n = json.loads(r.stdout)["data"]["node"] if r and r.returncode == 0 else None
+        except (ValueError, KeyError, TypeError):
+            n = None
+        if n:
+            repo = n["repository"]["nameWithOwner"].lower()
+            return _verify_pr(lc, ctx.cwd, repo, str(n["number"])) if repo in lc["repos"] else None
+    scoped = _cwd_scoped(ctx.cwd, lc)
+    if scoped:
+        return f"a GraphQL merge from a {scoped} checkout whose pull request could not be resolved, so local-ci is unconfirmed"
+    return None
+
+
+def check_local_ci_merge(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    lc = _lc_cfg(cfg)
+    if not lc["repos"]:
+        return None
+    word = base(argv[0])
+    if word not in ("gh", "curl", "wget", "http", "https", "xh"):
+        return None
+    if word == "gh":
+        return _gh_pr_merge(cfg, ctx, argv, lc) or _graphql_merge(cfg, ctx, argv, lc) or _api_merge(cfg, ctx, argv, lc)
+    return _api_merge(cfg, ctx, argv, lc)
+
+
+def check_base_branch_push(cfg: dict, ctx: Ctx, argv: list[str]) -> str | None:
+    """`git push` onto a base branch of a local-ci repo lands code without a PR or a local-ci status."""
+    lc = _lc_cfg(cfg)
+    if not lc["repos"] or base(argv[0]) != "git":
+        return None
+    cwd, i = ctx.cwd, 1
+    while i < len(argv) and argv[i].startswith("-"):
+        if argv[i] in GIT_VALUE_OPTS and i + 1 < len(argv):
+            if argv[i] == "-C":
+                cwd = expand(argv[i + 1], cwd) or cwd
+            i += 2
+        else:
+            i += 1
+    if i >= len(argv) or argv[i] != "push":
+        return None
+    flags, pos, j = [], [], i + 1
+    while j < len(argv):
+        a = argv[j]
+        if a in PUSH_VALUE_OPTS and j + 1 < len(argv):
+            j += 2
+            continue
+        (flags if a.startswith("-") else pos).append(a)
+        j += 1
+    if "--dry-run" in flags or "-n" in flags:
+        return None
+    remotes = _cwd_remotes(cwd)
+    if pos:
+        target = pos[0]
+        repo = _repo_of_url(target) if ("/" in target or ":" in target) else remotes.get(target)
+        refspecs = pos[1:]
+    else:
+        up = _run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], cwd, 5)
+        name = up.stdout.strip().split("/", 1)[0] if up and up.returncode == 0 and up.stdout.strip() else "origin"
+        repo, refspecs = remotes.get(name), []
+    if not repo or repo not in lc["repos"]:
+        return None
+    if "--all" in flags or "--mirror" in flags or "--branches" in flags:
+        return f"`git push {' '.join(flags)}` to {repo} includes its base branches"
+    if not refspecs:
+        if "--tags" in flags:
+            return None
+        head = _run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], cwd, 5)
+        refspecs = [head.stdout.strip()] if head and head.returncode == 0 else []
+    for spec in refspecs:
+        dst = spec.lstrip("+").split(":", 1)[-1].removeprefix("refs/heads/")
+        if dst in lc["base_branches"]:
+            return f"`git push` onto {repo}'s `{dst}` lands commits without a PR or a `{lc['context']}` status"
+    return None
+
+
 CHECKS = {
     "colab_stop": check_colab_stop, "colab_raw": check_colab_raw, "colab_gate_stop": check_colab_gate_stop,
     "capped_systemctl": check_capped_systemctl, "kill_render": check_kill_render, "rm_protected": check_rm_protected,
     "drive_delete": check_drive_delete, "t3_state_db": check_t3_state_db,
     "credential_retry": check_credential_retry,
+    "local_ci_merge": check_local_ci_merge, "base_branch_push": check_base_branch_push,
 }
 
 
