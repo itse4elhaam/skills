@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""edge: fast, read-only access to the running Microsoft Edge profile for agents.
+
+Reads Edge's own files (sessions, History, Bookmarks, Cookies) instead of driving the
+browser, so nothing takes focus and Edge never restarts. Chromium 136+ ignores
+--remote-debugging-port on the default profile, so live DevTools access is not an option.
+
+Commands: profiles, tabs, history, bookmarks, downloads, cookies, fetch, open.
+Run `edge <command> -h` for options. Diagnostics go to stderr and
+~/.local/state/edge-cli/edge.log (never cookie values).
+"""
+import argparse
+import glob
+import hashlib
+import html
+import json
+import logging
+import os
+import re
+import runpy
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from http.cookiejar import Cookie, CookieJar
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+EDGE_DIR = Path(os.environ.get("EDGE_USER_DATA_DIR", Path.home() / ".config/microsoft-edge"))
+DESKTOP_RECOVERY = Path.home() / ".local/bin/desktop-recovery"
+STATE_DIR = Path.home() / ".local/state/edge-cli"
+LOG = logging.getLogger("edge-cli")
+CHROME_EPOCH = datetime(1601, 1, 1, tzinfo=timezone.utc)
+
+
+class EdgeError(Exception):
+    pass
+
+
+def setup_logging():
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(STATE_DIR / "edge.log", maxBytes=256 * 1024, backupCount=2)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        LOG.addHandler(handler)
+        LOG.setLevel(logging.INFO)
+    except OSError:
+        pass
+
+
+# ---------- profiles ----------
+
+def profile_map():
+    try:
+        cache = json.loads((EDGE_DIR / "Local State").read_text())["profile"]["info_cache"]
+    except (OSError, KeyError, ValueError):
+        cache = {}
+    return {d: info.get("name", d) for d, info in cache.items()}
+
+
+def resolve_profile(name):
+    profiles = profile_map()
+    if name in (None, ""):
+        name = "Default"
+    if (EDGE_DIR / name).is_dir():
+        return EDGE_DIR / name
+    for d, display in profiles.items():
+        if display.lower() == name.lower():
+            return EDGE_DIR / d
+    raise EdgeError(f"no Edge profile '{name}'. Known: " + ", ".join(f"{d} ({n})" for d, n in profiles.items()))
+
+
+def snapshot_db(path):
+    """Copy a live SQLite DB (plus WAL/journal) so Edge's lock never blocks us."""
+    if not path.exists():
+        raise EdgeError(f"missing {path}")
+    tmp = Path(tempfile.mkdtemp(prefix="edge-cli-"))
+    os.chmod(tmp, 0o700)
+    for suffix in ("", "-wal", "-journal"):
+        src = Path(str(path) + suffix)
+        if src.exists():
+            shutil.copy2(src, tmp / (path.name + suffix))
+    con = sqlite3.connect(tmp / path.name)
+    con.row_factory = sqlite3.Row
+    return con, tmp
+
+
+def chrome_time(us):
+    if not us:
+        return None
+    return (CHROME_EPOCH + timedelta(microseconds=int(us))).astimezone()
+
+
+def to_chrome_time(dt):
+    return int((dt - CHROME_EPOCH).total_seconds() * 1_000_000)
+
+
+def parse_since(text):
+    m = re.fullmatch(r"(\d+)\s*([mhdw])", text.strip())
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        delta = {"m": timedelta(minutes=n), "h": timedelta(hours=n), "d": timedelta(days=n), "w": timedelta(weeks=n)}[unit]
+        return datetime.now(timezone.utc) - delta
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        raise EdgeError(f"bad --since '{text}': use 30m, 3h, 2d, 1w or an ISO date")
+    return dt if dt.tzinfo else dt.astimezone()
+
+
+def emit(rows, as_json, fmt):
+    if as_json:
+        print(json.dumps(rows, ensure_ascii=False, indent=1, default=str))
+        return
+    for r in rows:
+        print(fmt(r))
+
+
+def fmt_time(dt):
+    return dt.strftime("%Y-%m-%d %I:%M %p") if dt else "-"
+
+
+# ---------- tabs ----------
+
+def cmd_tabs(a):
+    prof = resolve_profile(a.profile)
+    files = sorted(glob.glob(str(prof / "Sessions" / "Session_*")), key=os.path.getmtime)
+    if not files:
+        raise EdgeError(f"no session files in {prof}/Sessions")
+    if not DESKTOP_RECOVERY.exists():
+        raise EdgeError(f"session parser missing: {DESKTOP_RECOVERY}")
+    parser = runpy.run_path(str(DESKTOP_RECOVERY))["edge_sessions"]
+    windows = parser(Path(files[-1]).read_bytes(), details=True)
+    rows = []
+    for wi, w in enumerate(windows, 1):
+        for ti, p in enumerate(w.get("pages", []), 1):
+            if a.query and a.query.lower() not in (p["title"] + " " + p["url"]).lower():
+                continue
+            rows.append(dict(window=wi, workspace=w.get("workspace"), tab=ti, active=p.get("active", False),
+                             title=p["title"], url=p["url"]))
+    if a.urls:
+        for r in rows:
+            print(r["url"])
+        return
+    emit(rows, a.json, lambda r: f"w{r['window']}{'@ws' + str(r['workspace']) if r['workspace'] is not None else ''} "
+                                 f"#{r['tab']}{'*' if r['active'] else ' '} {r['title'][:70]}\n    {r['url']}")
+    LOG.info("tabs profile=%s rows=%d", prof.name, len(rows))
+
+
+# ---------- history / downloads / bookmarks ----------
+
+def cmd_history(a):
+    prof = resolve_profile(a.profile)
+    con, tmp = snapshot_db(prof / "History")
+    try:
+        where, args = [], []
+        if a.query:
+            for word in a.query.split():
+                where.append("(u.url LIKE ? OR u.title LIKE ?)")
+                args += [f"%{word}%", f"%{word}%"]
+        if a.since:
+            where.append("v.visit_time >= ?")
+            args.append(to_chrome_time(parse_since(a.since)))
+        sql = ("SELECT u.url, u.title, MAX(v.visit_time) AS last, COUNT(v.id) AS visits FROM visits v "
+               "JOIN urls u ON u.id = v.url " + ("WHERE " + " AND ".join(where) if where else "") +
+               " GROUP BY u.id ORDER BY last DESC LIMIT ?")
+        args.append(a.limit)
+        rows = [dict(time=chrome_time(r["last"]).isoformat(timespec="seconds"), visits=r["visits"],
+                     title=r["title"], url=r["url"]) for r in con.execute(sql, args)]
+    finally:
+        con.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+    emit(rows, a.json, lambda r: f"{fmt_time(datetime.fromisoformat(r['time']))}  {r['title'][:70]}\n    {r['url']}")
+    LOG.info("history profile=%s rows=%d", prof.name, len(rows))
+
+
+def cmd_downloads(a):
+    prof = resolve_profile(a.profile)
+    con, tmp = snapshot_db(prof / "History")
+    try:
+        sql = "SELECT target_path, tab_url, start_time, total_bytes, state FROM downloads"
+        args = []
+        if a.query:
+            sql += " WHERE target_path LIKE ? OR tab_url LIKE ?"
+            args = [f"%{a.query}%"] * 2
+        sql += " ORDER BY start_time DESC LIMIT ?"
+        args.append(a.limit)
+        rows = [dict(time=chrome_time(r["start_time"]).isoformat(timespec="seconds"), path=r["target_path"],
+                     source=r["tab_url"], bytes=r["total_bytes"], complete=r["state"] == 1)
+                for r in con.execute(sql, args)]
+    finally:
+        con.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+    emit(rows, a.json, lambda r: f"{fmt_time(datetime.fromisoformat(r['time']))}  {r['path']}\n    {r['source']}")
+
+
+def cmd_bookmarks(a):
+    prof = resolve_profile(a.profile)
+    data = json.loads((prof / "Bookmarks").read_text())
+    rows = []
+
+    def walk(node, path):
+        if node.get("type") == "url":
+            text = node.get("name", "") + " " + node.get("url", "")
+            if not a.query or all(w.lower() in text.lower() for w in a.query.split()):
+                rows.append(dict(folder="/".join(path), title=node.get("name", ""), url=node.get("url", "")))
+        for child in node.get("children", []):
+            walk(child, path + ([node["name"]] if node.get("type") == "folder" and node.get("name") else []))
+
+    for root in data.get("roots", {}).values():
+        if isinstance(root, dict):
+            walk(root, [])
+    emit(rows[: a.limit], a.json, lambda r: f"[{r['folder']}] {r['title'][:70]}\n    {r['url']}")
+
+
+# ---------- cookies ----------
+
+def edge_cookie_keys():
+    """Candidate AES keys. Edge on Linux uses the libsecret 'Chromium Safe Storage' or an msedge entry (v11),
+    or the hardcoded 'peanuts' password (v10)."""
+    passwords = []
+    try:
+        import secretstorage
+        conn = secretstorage.dbus_init()
+        col = secretstorage.get_default_collection(conn)
+        if col.is_locked():
+            raise EdgeError("GNOME keyring is locked; unlock your session first (edge never prompts)")
+        items = list(col.get_all_items())
+        for want in ("msedge", "chromium"):
+            for it in items:
+                if it.get_attributes().get("application") == want:
+                    passwords.append(it.get_secret())
+    except ImportError:
+        LOG.warning("python secretstorage missing")
+    keys = [hashlib.pbkdf2_hmac("sha1", p, b"saltysalt", 1, 16) for p in passwords]
+    keys.append(hashlib.pbkdf2_hmac("sha1", b"peanuts", b"saltysalt", 1, 16))
+    return keys
+
+
+def decrypt_value(enc, host, keys, meta_version):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    if enc[:3] not in (b"v10", b"v11"):
+        return None
+    for key in keys:
+        d = Cipher(algorithms.AES(key), modes.CBC(b" " * 16)).decryptor()
+        try:
+            p = d.update(enc[3:]) + d.finalize()
+        except ValueError:
+            continue
+        pad = p[-1] if p else 0
+        if not 1 <= pad <= 16 or p[-pad:] != bytes([pad]) * pad:
+            continue
+        p = p[:-pad]
+        if meta_version >= 24:
+            if p[:32] != hashlib.sha256(host.encode()).digest():
+                continue
+            p = p[32:]
+        try:
+            return p.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
+def domain_matches(host, domain):
+    host, domain = host.lstrip("."), domain.lstrip(".").lower()
+    return host == domain or host.endswith("." + domain) or domain.endswith("." + host)
+
+
+def load_cookies(prof, domain):
+    if not domain or domain.strip(".") in ("", "*") or "." not in domain:
+        raise EdgeError("cookies need one specific domain, e.g. github.com")
+    path = prof / "Network" / "Cookies"
+    if not path.exists():
+        path = prof / "Cookies"
+    con, tmp = snapshot_db(path)
+    try:
+        meta = int(con.execute("SELECT value FROM meta WHERE key='version'").fetchone()[0])
+        keys = edge_cookie_keys()
+        out, failed = [], 0
+        for r in con.execute("SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, "
+                             "is_httponly, samesite FROM cookies"):
+            if not domain_matches(r["host_key"], domain):
+                continue
+            value = r["value"] or (decrypt_value(r["encrypted_value"], r["host_key"], keys, meta) if r["encrypted_value"] else "")
+            if value is None:
+                failed += 1
+                continue
+            exp = chrome_time(r["expires_utc"])
+            out.append(dict(domain=r["host_key"], name=r["name"], value=value, path=r["path"],
+                            expires=int(exp.timestamp()) if exp else -1, secure=bool(r["is_secure"]),
+                            httpOnly=bool(r["is_httponly"]),
+                            sameSite={0: "None", 1: "Lax", 2: "Strict"}.get(r["samesite"], "Lax")))
+    finally:
+        con.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+    if failed:
+        print(f"edge: {failed} cookie(s) for {domain} could not be decrypted", file=sys.stderr)
+    LOG.info("cookies profile=%s domain=%s count=%d failed=%d", prof.name, domain, len(out), failed)
+    return out
+
+
+def cmd_cookies(a):
+    prof = resolve_profile(a.profile)
+    cookies = load_cookies(prof, a.domain)
+    if not a.out:
+        # Never print values to the terminal: agents' stdout ends up in transcripts.
+        for c in cookies:
+            flags = ",".join(f for f, on in (("secure", c["secure"]), ("httpOnly", c["httpOnly"])) if on)
+            print(f"{c['domain']}\t{c['name']}\t{c['path']}\t{flags}\tlen={len(c['value'])}")
+        print(f"{len(cookies)} cookies. Values hidden: pass --out FILE --format json|playwright|netscape|header.",
+              file=sys.stderr)
+        return
+    if a.format == "json":
+        body = json.dumps(cookies, indent=1)
+    elif a.format == "playwright":
+        body = json.dumps({"cookies": cookies, "origins": []}, indent=1)
+    elif a.format == "netscape":
+        lines = ["# Netscape HTTP Cookie File"]
+        for c in cookies:
+            lines.append("\t".join([("#HttpOnly_" if c["httpOnly"] else "") + c["domain"],
+                                    "TRUE" if c["domain"].startswith(".") else "FALSE", c["path"],
+                                    "TRUE" if c["secure"] else "FALSE", str(max(c["expires"], 0)), c["name"], c["value"]]))
+        body = "\n".join(lines) + "\n"
+    else:  # header
+        body = "Cookie: " + "; ".join(f"{c['name']}={c['value']}" for c in cookies) + "\n"
+    out = Path(a.out).expanduser()
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(body)
+    os.chmod(out, 0o600)
+    print(f"wrote {len(cookies)} cookies for {a.domain} to {out} ({a.format}, mode 600)", file=sys.stderr)
+
+
+# ---------- fetch ----------
+
+def html_to_text(doc):
+    doc = re.sub(r"(?is)<(script|style|noscript|svg)\b.*?</\1>", " ", doc)
+    doc = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h[1-6]|tr|section|article)>", "\n", doc)
+    doc = re.sub(r"(?s)<[^>]+>", " ", doc)
+    doc = html.unescape(doc)
+    doc = re.sub(r"[ \t\r\f\v]+", " ", doc)
+    return re.sub(r"\n\s*\n+", "\n\n", doc).strip()
+
+
+def cmd_fetch(a):
+    from urllib.parse import urlsplit
+    prof = resolve_profile(a.profile)
+    host = urlsplit(a.url).hostname
+    if not host:
+        raise EdgeError("fetch needs an absolute http(s) URL")
+    jar = CookieJar()
+    for c in load_cookies(prof, host):
+        if not domain_matches(c["domain"], host) or not (c["domain"].lstrip(".") == host or host.endswith(c["domain"].lstrip("."))):
+            continue
+        jar.set_cookie(Cookie(0, c["name"], c["value"], None, False, c["domain"], True, c["domain"].startswith("."),
+                              c["path"], True, c["secure"], c["expires"] if c["expires"] > 0 else None, False, None, None, {}))
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    req = urllib.request.Request(a.url, headers={
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0 Safari/537.36 Edg/150.0",
+        "Accept": "text/html,application/json;q=0.9,*/*;q=0.8"})
+    with opener.open(req, timeout=a.timeout) as resp:
+        body = resp.read(a.max_bytes)
+        ctype = resp.headers.get("Content-Type", "")
+        print(f"HTTP {resp.status} {resp.geturl()} ({ctype})", file=sys.stderr)
+    text = body.decode(resp.headers.get_content_charset() or "utf-8", errors="replace")
+    if a.links:
+        for href in dict.fromkeys(re.findall(r'(?i)href=["\']([^"\'#]+)', text)):
+            print(urllib.request.urljoin(a.url, html.unescape(href)))
+        return
+    print(text if a.raw or "html" not in ctype else html_to_text(text))
+    LOG.info("fetch host=%s bytes=%d", host, len(body))
+
+
+# ---------- open ----------
+
+def cmd_open(a):
+    edge = shutil.which("microsoft-edge") or shutil.which("microsoft-edge-stable")
+    if not edge:
+        raise EdgeError("microsoft-edge not on PATH")
+    targets = []
+    for t in a.targets:
+        p = Path(t).expanduser()
+        targets.append(p.resolve().as_uri() if p.exists() else t)
+    args = [edge]
+    if a.profile:
+        args.append(f"--profile-directory={resolve_profile(a.profile).name}")
+    args += ["--new-window"] if a.window else []
+    args += targets
+    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    print(f"opened {len(targets)} in Edge", file=sys.stderr)
+    LOG.info("open count=%d", len(targets))
+
+
+def cmd_profiles(a):
+    rows = [dict(dir=d, name=n) for d, n in profile_map().items()]
+    emit(rows, a.json, lambda r: f"{r['dir']}\t{r['name']}")
+
+
+def main(argv=None):
+    setup_logging()
+    ap = argparse.ArgumentParser(prog="edge", description=__doc__.split("\n\n")[0])
+    ap.add_argument("-p", "--profile", help="profile dir or display name (default: Default)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def add(name, fn, help_):
+        s = sub.add_parser(name, help=help_)
+        s.add_argument("-p", "--profile", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        s.set_defaults(fn=fn)
+        return s
+
+    s = add("profiles", cmd_profiles, "list Edge profiles")
+    s.add_argument("--json", action="store_true")
+    s = add("tabs", cmd_tabs, "open tabs per window/workspace (from Edge's live session file)")
+    s.add_argument("query", nargs="?", help="filter by title/url substring")
+    s.add_argument("--urls", action="store_true", help="print URLs only")
+    s.add_argument("--json", action="store_true")
+    s = add("history", cmd_history, "search browsing history")
+    s.add_argument("query", nargs="?", help="words that must all appear in url or title")
+    s.add_argument("--since", help="30m, 3h, 2d, 1w or ISO date")
+    s.add_argument("-n", "--limit", type=int, default=30)
+    s.add_argument("--json", action="store_true")
+    s = add("bookmarks", cmd_bookmarks, "search bookmarks")
+    s.add_argument("query", nargs="?")
+    s.add_argument("-n", "--limit", type=int, default=100)
+    s.add_argument("--json", action="store_true")
+    s = add("downloads", cmd_downloads, "recent downloads")
+    s.add_argument("query", nargs="?")
+    s.add_argument("-n", "--limit", type=int, default=20)
+    s.add_argument("--json", action="store_true")
+    s = add("cookies", cmd_cookies, "cookies for one domain (values only go to a 0600 file)")
+    s.add_argument("domain")
+    s.add_argument("--out", help="write cookies with values to this file")
+    s.add_argument("--format", choices=["json", "playwright", "netscape", "header"], default="json")
+    s = add("fetch", cmd_fetch, "GET a URL with Edge's cookies (logged-in), print text or links")
+    s.add_argument("url")
+    s.add_argument("--raw", action="store_true", help="print the body as-is")
+    s.add_argument("--links", action="store_true", help="print absolute links only")
+    s.add_argument("--timeout", type=float, default=20)
+    s.add_argument("--max-bytes", type=int, default=5_000_000)
+    s = add("open", cmd_open, "open URLs or local files as new tabs in the running Edge")
+    s.add_argument("targets", nargs="+")
+    s.add_argument("--window", action="store_true", help="new window instead of tabs")
+
+    a = ap.parse_args(argv)
+    try:
+        a.fn(a)
+    except EdgeError as e:
+        print(f"edge: {e}", file=sys.stderr)
+        LOG.warning("%s failed: %s", a.cmd, e)
+        return 2
+    except BrokenPipeError:
+        return 0
+    except Exception as e:  # keep a trace for later diagnosis
+        LOG.exception("%s crashed", a.cmd)
+        print(f"edge: {a.cmd} failed: {e.__class__.__name__}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
