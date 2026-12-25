@@ -444,11 +444,16 @@ class GateTest(unittest.TestCase):
         heavy = ["ffmpeg -y -i a.mov out.mp4", "ffmpeg -ss 3 -i a.mp4 -vf scale=1080:1920 -crf 18 b.mp4",
                  "/usr/bin/ffmpeg -i a.mp4 -c:v h264_nvenc b.mp4", "cd x && ffmpeg -i a.mov -an b.mov",
                  "node /w/node_modules/@remotion/cli/remotion-cli.js render b C o.mp4",
-                 "/m/tools/imageio_ffmpeg/binaries/ffmpeg-linux-x86_64-v7.0.2 -i a.mov o.mp4"]
+                 "/m/tools/imageio_ffmpeg/binaries/ffmpeg-linux-x86_64-v7.0.2 -i a.mov o.mp4",
+                 "ffmpeg out.mp4 -i in.mov", "ffmpeg -i in.mov out.mp4", "ffmpeg -i in.mov -c:v libx264 out.mp4",
+                 "ffmpeg -i in.mov -y out.mp4", "ffmpeg -i in.mov -an out.mp4", "ffmpeg -i in.mov out.mp4 2>&1"]
         light = ["ffmpeg -version", "ffmpeg -i a.mp4 -vn -ac 1 a.wav", "ffmpeg -i a.mp4 -c copy b.mp4",
                  "ffmpeg -i a.mp4 -af loudnorm=print_format=json -f null -", "ffmpeg -ss 4 -i a.mp4 -frames:v 1 t.jpg",
                  "ffmpeg -i a.mp4 -f rawvideo -pix_fmt rgb24 -", "ffmpeg -i a.mp4 -i b.wav -map 0:v -map 1:a -c:v copy -c:a aac o.mp4",
-                 "node /w/node_modules/@remotion/cli/remotion-cli.js bundle i.ts --out-dir b"]
+                 "node /w/node_modules/@remotion/cli/remotion-cli.js bundle i.ts --out-dir b",
+                 # no output file: a read-only probe
+                 "ffmpeg -i a.mp4", "ffmpeg -hide_banner -i a.mp4", "ffmpeg -v info -i a.mp4 -i b.mov",
+                 "ffmpeg -hide_banner -i a.mp4 2>&1 | grep Duration", "ffmpeg -i a.mp4 -f null -"]
         for c in heavy:
             self.assertEqual(self.gate("local-ok", "--command", c, "--quiet").returncode, 3, c)
         for c in light:

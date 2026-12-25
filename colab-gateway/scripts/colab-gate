@@ -1361,10 +1361,28 @@ LIGHT_OUTPUT_EXT = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".opus", ".ogg", ".
                     ".bmp", ".json", ".txt", ".srt", ".vtt", ".ass", ".csv")
 
 
+# Tokens that can sit next to `-i FILE` without naming an output. Anything not listed counts as a possible output.
+PROBE_FLAGS = {"-hide_banner", "-nostdin", "-nostats", "-y", "-n", "2>&1", "2>/dev/null"}
+PROBE_VALUE_OPTS = {"-i", "-v", "-loglevel"}
+
+
+def ffmpeg_probe_only(args: list[str]) -> bool:
+    """True when no argument can be an output file: ffmpeg prints stream info and exits."""
+    rest = iter(args)
+    for a in rest:
+        if a in PROBE_VALUE_OPTS:
+            next(rest, None)
+        elif a not in PROBE_FLAGS:
+            return False
+    return True
+
+
 def ffmpeg_heavy(args: list[str]) -> bool:
     """Does this ffmpeg invocation encode video? Probes, audio work, stream copies and stills are light."""
     if "-i" not in args:
         return False  # -version, -encoders, -h ...
+    if ffmpeg_probe_only(args):
+        return False
     j = " ".join(args)
     if re.search(r"(^|\s)-vn(\s|$)", j) or re.search(r"(^|\s)-f\s+null(\s|$)", j):
         return False
