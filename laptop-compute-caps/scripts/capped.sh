@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Run one heavy command on this laptop inside Elhaam's progressive compute caps:
-#   - Active, mic/dictation active (within 90s), or unlocked idle < 15m: 60% CPU / 85% RAM.
+#   - Active, mic/dictation active (within 90s), or unlocked idle < 15m: 70% CPU / 85% RAM (60% before 2026-12-25).
 #   - Unlocked idle 15-20m: 70% CPU / 85% RAM.
 #   - Unlocked idle 20-25m: 85% CPU / 85% RAM.
 #   - Screen locked (immediately) or unlocked idle >= 25m: 100% CPU / 85% RAM,
 #     thermally governed (steps down if CPU >= 85 C or NVMe composite >= 62 C),
 #     with disk >= 35 GiB hard floor and battery > 20% guardrails.
 #   - Instant snap-back: governor polls every 2 s and immediately re-pins all
-#     PIDs/threads in cgroup.procs back to <= 60% CPU on unlock/input/mic, and
+#     PIDs/threads in cgroup.procs back to <= 70% CPU on unlock/input/mic, and
 #     stops the job + sends a critical desktop notification if / drops below
 #     the free-space floor (default 35 GiB).
 #
@@ -205,7 +205,8 @@ guardrails_tripped() {
 }
 
 # At-desk tier, also the fail-safe if presence probes are unavailable.
-DESK_TIER='capped_60 60 85'
+# 70% is 14 of 20 CPUs, the same as the agents' own limit (Elhaam, 2026-12-25: "stay until 14 for now"). It was 60%.
+DESK_TIER='capped_70 70 85'
 
 # Print "<tier> <cpu_pct> <ram_pct>" according to Elhaam's progressive curve.
 # Fails safe to "$DESK_TIER" if presence probes are unavailable.
@@ -421,9 +422,9 @@ log "mode: $mode_label (cap ${cpu_cap_pct}% CPU / ${ram_cap_pct}% RAM); machine 
 log "job gets: $cpus CPUs [$cpulist], $(iec "$mem") RAM, no swap, nice 19, $io_summary;$asked budget $cpu_budget CPUs / $(iec "$mem_budget"), queue '$lock', CPU+thermal+disk governor every 2 s"
 
 # 4. Live CPU + thermal governor. Every 2 s it measures whole-machine CPU,
-#    progressive away tier (60% -> 70% -> 85% -> 100%), and CPU/NVMe temps.
+#    progressive away tier (70% -> 85% -> 100%), and CPU/NVMe temps.
 #    On return (unlock/input/mic), it immediately snaps all PIDs/threads in
-#    cgroup.procs back to <= 60% CPU. Above target or thermal limit (CPU >= 85 C
+#    cgroup.procs back to <= 70% CPU. Above target or thermal limit (CPU >= 85 C
 #    or NVMe >= 62 C), it shrinks the job; below the low band and cool
 #    (CPU < 80 C and NVMe < 58 C), it grows back up to the active tier's ceiling
 #    (capped by --cpus if given).

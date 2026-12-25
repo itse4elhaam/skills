@@ -55,6 +55,7 @@ The **whole machine** stays within the active tier's budget while agent work run
 The tiers:
 
 - **Active, mic/dictation active (within 90 s), or unlocked idle `< 15 min` (`< 900 s`):** `60%` CPU (`<= floor(nproc * 0.60)`), `85%` RAM (`capped_60`).
+  - **Raised for now (Elhaam, 2026-12-25: "stay until 14 for now"):** `capped.sh` uses `70%` (14 of 20 CPUs) in this tier and logs it as `capped_70`. Where this page says `60%` at the desk, use `70%`. To undo, set `DESK_TIER` in `capped.sh` back to `capped_60 60 85`.
 - **Unlocked idle `15–20 min` (`900–1200 s`):** `70%` CPU (`floor(nproc * 0.70)`), `85%` RAM (`ramp_70`).
 - **Unlocked idle `20–25 min` (`1200–1500 s`):** `85%` CPU (`floor(nproc * 0.85)`), `85%` RAM (`ramp_85`).
 - **Screen locked (immediately) or unlocked idle `>= 25 min` (`1500 s+`):** `100%` CPU (all CPUs), `85%` RAM (`max_100`), still thermally governed (`CPU < 85 C` soft step-down / `88 C` ceiling, `NVMe < 62 C` / `63 C` ceiling), disk `>= 35 GiB` hard floor, battery `> 20%`.
