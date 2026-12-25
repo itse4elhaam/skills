@@ -462,6 +462,12 @@ class GateTest(unittest.TestCase):
         self.gate("policy", "local-render=on")
         self.assertFalse((self.tmp / "state" / "local-render-off").exists())
 
+    def test_protocol_whitelist_probe_is_allowed_but_not_an_encode(self) -> None:
+        self.gate("policy", "local-render=off")
+        cmd = "ffmpeg -protocol_whitelist file,pipe -hide_banner -i "
+        self.assertEqual(self.gate("local-ok", "--command", cmd + "sample.mp4", "--quiet").returncode, 0)
+        self.assertEqual(self.gate("local-ok", "--command", cmd + "in.mp4 out.mp4", "--quiet").returncode, 3)
+
     def test_render_shims_refuse_agent_encodes_only_while_policy_is_off(self) -> None:
         shim = HERE.parent / "scripts" / "shims" / "render-shim"
         real, shims = self.tmp / "real", self.tmp / "shims"
