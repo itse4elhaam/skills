@@ -1,6 +1,6 @@
 ---
 name: colab-gateway
-description: The only sanctioned way to get a Google Colab runtime (GPU or CPU). Use before any `colab new`, `colab run`, `colab stop`, or any render, transcode, Whisper or batch job that needs Colab, and to check who holds Colab GPUs or why one is unavailable.
+description: The only sanctioned way to get a Google Colab runtime (GPU or CPU). Use before any `colab new`, `colab run`, `colab stop`, or any render, transcode, Whisper or batch job that needs Colab, to run tests, typecheck, lint or builds off a busy laptop (`colab-overflow`), and to check who holds Colab GPUs or why one is unavailable.
 ---
 
 # Colab gateway (`colab-gate`)
@@ -50,6 +50,29 @@ Enforcement doesn't depend on any agent following this page:
 - `scripts/shims/render-shim` is installed as `~/.local/bin/ffmpeg` and `~/.local/bin/node`, ahead of the real binaries on PATH. In an agent process (`CLAUDECODE`, `T3CODE_THREAD_ID`, `CODEX_*`, `OPENCODE`), while the flag exists, it refuses a video encode or a Remotion `render` with exit 3. This holds even when old code in a stale worktree spawns them itself.
 - `remotion bundle` runs in `background.slice` at 2 CPUs. Probes, audio work, stream copies and stills pass through untouched, and so does everything in Elhaam's own shells.
 - The content repo's `build_guard` applies the same check to every subprocess a render script starts.
+
+## Run tests, builds and checks on Colab (`colab-overflow`)
+
+When the laptop is busy, any thread may run a test suite, typecheck, lint or build on the CPU runtime the gateway holds for overflow work. It is optional, and the checks you owe stay the same.
+
+```bash
+colab-overflow status                                                       # free slots
+colab-overflow run -- 'pnpm build && pnpm exec vitest run <files>'           # this worktree as it is now, uncommitted edits included
+colab-overflow run --commit <sha> -- 'pnpm build && pnpm exec vitest run'   # a commit, from any checkout of the repo
+colab-overflow run --whole -- pnpm test                                     # both slots: full suites and timings
+```
+
+Each job gets a fresh copy of the code, a clean dependency install, the Node version on your PATH (`--node` overrides), and its own Postgres 16 and Redis 7.4 through `DATABASE_URL` and `REDIS_URL`. Your worktree is only read, so files a job writes (`dist`, snapshots, reports) do not come back, and nothing is built yet when your command starts: put the build in the command. The log path is printed.
+
+- **Exit code:** it is the command's own. Don't pipe `colab-overflow` into `tail` or `grep`, which hides it; read the log. **75 with `NO RESULT` means Colab gave no answer**: neither a pass nor a fail. Run the command locally.
+- **When to switch:** never move work that is running. Switch between laptop and Colab only at a clean point, such as after a commit or between two checks. If you have to leave Colab, let the job finish or rerun it locally from the start. Never combine half a run from each.
+- **Quality:** run the same checks at the same depth. A failure on Colab is a failure; look into it, don't skip it. The pre-push hook still runs locally.
+- **Differences:** Colab has FFmpeg 6.1 and the laptop 4.4. A clip-check bug that only shows on 4.4 passed on Colab, so run tests that call FFmpeg on the laptop too. Stopwatch tests can fail when both slots are busy; rerun that file alone, don't skip it. Browser tests are untried there.
+- **Comparisons:** take both sides of a before/after timing on the same machine.
+- **Keep local:** work that needs his browser, a paid key, a secret, or files outside the repo. `.env*` and key files are never uploaded; don't pass secrets with `--env`.
+- **Slots:** there are two per runtime, 4 CPUs each. `--wait` (default 120 s) sets how long to queue before exit 75.
+- **Leases:** the tool uses leases whose job name starts with `overflow`. It never requests, releases or stops a runtime, and neither should you. To add capacity: `colab-gate acquire --cpu --job overflow-cpu-N`, then `colab-overflow up`.
+- **Trouble:** `~/.local/state/colab-overflow/events.jsonl` records every run and every no-answer with its reason. The shared SSH connection is the user unit `colab-overflow-<session>`; the next call reopens it if it drops.
 
 ## Queue order
 
@@ -120,4 +143,4 @@ On exit 3, do not retry or work around it. Relay the refusal text to Elhaam: it 
 
 Edit `~/.config/colab-gate/config.json` to override defaults. `colab-gate config` prints the effective values: `cu_floor`, `gpu_order`, `max_gpus`, `warm_hold`, `hold_window`, `idle_grace_in_window_minutes`, `idle_grace_minutes`, `confirm_release`, `render_patterns`, `keepalive_minutes`, `lease_idle_minutes`, backoffs and the poll interval. State and logs live in `~/.local/state/colab-gate/` (`events.jsonl`, rotated at 5 MB, 5 files kept).
 
-Install with `safe-install --link` (agent-guardrails skill), never plain `mv`: link `scripts/colab-gate` to `~/.local/bin/colab-gate` and `scripts/colab-guard` to both `~/.local/bin/colab` and `~/.local/share/uv/tools/google-colab-cli/bin/colab` (re-link both after `uv tool upgrade google-colab-cli`; check with `readlink`), and link `systemd/colab-gate-tick.{service,timer}` into `~/.config/systemd/user/`, then `systemctl --user enable --now colab-gate-tick.timer`. Tests: `python3 -m unittest discover -s colab-gateway/tests` (fake `colab`, no account calls).
+Install with `safe-install --link` (agent-guardrails skill), never plain `mv`: link `scripts/colab-gate` to `~/.local/bin/colab-gate` and `scripts/colab-guard` to both `~/.local/bin/colab` and `~/.local/share/uv/tools/google-colab-cli/bin/colab` (re-link both after `uv tool upgrade google-colab-cli`; check with `readlink`), and link `systemd/colab-gate-tick.{service,timer}` into `~/.config/systemd/user/`, then `systemctl --user enable --now colab-gate-tick.timer`. Link `scripts/colab-overflow` to `~/.local/bin/colab-overflow` the same way. Tests: `python3 -m unittest discover -s colab-gateway/tests` (fake `colab`, no account calls).

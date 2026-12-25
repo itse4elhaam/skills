@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""colab-overflow: run a heavy command on a held Colab CPU runtime instead of the laptop.
+
+The calling worktree is only read. A snapshot of it (HEAD plus uncommitted, untracked and deleted files)
+goes to the runtime, dependencies are installed there, and the command runs with its own Postgres and Redis.
+The command's exit code comes back unchanged. Exit 75 means Colab gave no answer: run the command locally.
+"""
+import argparse, base64, fcntl, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time, uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+VERSION = "colab-overflow 1.0"
+INFRA = 75
+STATE = Path(os.environ.get("COLAB_OVERFLOW_STATE", Path.home() / ".local/state/colab-overflow"))
+RUN = Path(os.environ.get("COLAB_OVERFLOW_RUN", "/dev/shm/colab-overflow"))
+GATE = os.environ.get("COLAB_OVERFLOW_GATE", "colab-gate")
+SSH = os.environ.get("COLAB_OVERFLOW_SSH", "ssh")
+SLOTS = 2
+MAX_UNTRACKED = 200 * 1024 * 1024
+SECRET = re.compile(r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)|.*(credential|secret|token)s?\.json|\.npmrc|\.netrc)$", re.I)
+R = "/content/overflow"
+
+BOOTSTRAP = r"""
+set -euo pipefail
+R=/content/overflow; mkdir -p $R/{jobs,repos,node}
+exec 9>$R/.lock; flock 9
+[ -f $R/.ready-2 ] && { echo ready; exit 0; }
+export DEBIAN_FRONTEND=noninteractive
+# Each slot has its own user, so ending a job can end everything it started.
+for u in ovf0 ovf1; do id $u >/dev/null 2>&1 || useradd -M -d $R/$u -s /bin/bash $u; install -d -o $u $R/$u; done
+apt-get update -qq
+printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d
+apt-get install -y -qq postgresql-16 build-essential >/dev/null
+rm -f /usr/sbin/policy-rc.d
+# packages.redis.io refuses Colab, and Ubuntu's Redis is older than the project's 7.4.
+rm -rf /tmp/redis; mkdir /tmp/redis
+curl -fsSL https://github.com/redis/redis/archive/refs/tags/7.4.12.tar.gz | tar xz --strip-components=1 -C /tmp/redis
+make -C /tmp/redis -j8 BUILD_TLS=no MALLOC=libc >/tmp/redis/build.log 2>&1
+install /tmp/redis/src/redis-server /tmp/redis/src/redis-cli /usr/local/bin/
+git config --system --replace-all safe.directory '*'
+rm -rf $R/pgtpl; install -d -o ovf0 $R/pgtpl
+# The project's Postgres image is Alpine, whose collation is plain byte order. C.UTF-8 sorts the same way.
+su ovf0 -c "/usr/lib/postgresql/16/bin/initdb -D $R/pgtpl -U postgres --auth=trust --encoding=UTF8 --locale=C.UTF-8 >/dev/null"
+touch $R/.ready-2; echo ready
+"""
+
+# argv: id repo head snapshot branch node slot slots db env(b64) command(b64)
+JOB = r"""
+set -uo pipefail
+ID=$1 REPO=$2 HEAD=$3 SNAP=$4 BRANCH=$5 NODE=$6 SLOT=$7 WIDTH=$8 DB=$9 ENVB=${10} CMDB=${11}
+R=/content/overflow J=$R/jobs/$ID T=/dev/shm/ovf-$ID; W=$J/src
+say(){ echo "[colab] $*" >&2; }
+U=ovf$SLOT H=$R/ovf$SLOT
+reap(){ pkill -$1 -u $U; }
+finish(){ trap - EXIT; reap TERM; sleep 1; reap KILL; rm -rf "$J" "$T"; git -C $R/repos/$REPO update-ref -d refs/overflow/$ID 2>/dev/null; }
+setup_failed(){ say "setup failed ($1), so nothing was tested"; echo "@@ovf-infra $ID $1" >&2; exit 1; }
+exec 8>$R/.slot$SLOT; flock -w 30 8 || setup_failed "slot still busy"
+[ $WIDTH -gt 1 ] && { exec 7>$R/.slot1; flock -w 30 7 || setup_failed "slot still busy"; }
+trap finish EXIT; reap KILL
+# Colab mounts /dev/shm noexec and some tests run scripts from their temp folder, so TMPDIR is on disk.
+# One slot is half the cores, with both threads of each core.
+mapfile -t CPUS < <(lscpu -p=CPU,CORE | grep -v '^#' | sort -t, -k2n -k1n | cut -d, -f1)
+N=$(( ${#CPUS[@]} / 2 * WIDTH )); CPU=$(IFS=,; echo "${CPUS[*]:$(( SLOT * ${#CPUS[@]} / 2 )):$N}")
+install -d -o $U $J $J/tmp $T
+( flock 6; [ -x $R/node/$NODE/bin/node ] || { rm -rf $R/node/$NODE.part; mkdir $R/node/$NODE.part
+  curl -fsSL https://nodejs.org/dist/$NODE/node-$NODE-linux-x64.tar.gz | tar xz --no-same-owner --strip-components=1 -C $R/node/$NODE.part || exit 1
+  PATH=$R/node/$NODE.part/bin:$PATH npm i -g --force corepack@latest >/dev/null 2>&1 || exit 1  # the bundled one can be too old for the project's pnpm
+  PATH=$R/node/$NODE.part/bin:$PATH corepack enable && mv $R/node/$NODE.part $R/node/$NODE; }; ) 6>$R/.node.lock || setup_failed "node $NODE"
+PG=$((20000 + SLOT * 10)); RD=$((PG + 1))
+{ echo "export HOME=$H TMPDIR=$J/tmp COREPACK_HOME=$H/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 LANG=C.UTF-8 TURBO_TELEMETRY_DISABLED=1"
+  echo "export PATH=$R/node/$NODE/bin:/usr/lib/postgresql/16/bin:/usr/local/bin:/usr/bin:/bin"
+  base64 -d <<<"$ENVB"; echo; echo "cd $W"; } > $T/env
+sed -i "s/@PGPORT@/$PG/g; s/@RDPORT@/$RD/g" $T/env
+base64 -d <<<"$CMDB" > $T/cmd; chown $U $T/env $T/cmd
+as(){ setsid env -i su $U -s /bin/bash -c ". $T/env; $1" </dev/null 5<&- 7>&- 8>&-; }
+# The caller is gone (closed terminal, lost tunnel): stop instead of running on unseen.
+exec 5<&0; ( cat <&5 >/dev/null; reap TERM; sleep 3; reap KILL ) 7>&- 8>&- & WATCH=$!
+S=$(date +%s)
+su $U -c "git clone -q --shared --no-checkout $R/repos/$REPO $W" && as "git checkout -q -B '$BRANCH' $HEAD && git fetch -q origin refs/overflow/$ID && git read-tree -u --reset $SNAP && git reset -q" || setup_failed "checkout"
+if [ -f $W/pnpm-lock.yaml ]; then as "pnpm install --frozen-lockfile --prefer-offline --store-dir $H/store --reporter=append-only >$T/install.log 2>&1" || { tail -20 $T/install.log >&2; setup_failed "pnpm install"; }
+elif [ -f $W/package-lock.json ]; then as "npm ci >$T/install.log 2>&1" || { tail -20 $T/install.log >&2; setup_failed "npm ci"; }; fi
+if [ $DB = 1 ]; then
+  cp -a $R/pgtpl $T/pg; chown -R $U $T/pg
+  as "pg_ctl -D $T/pg -w -l $T/pg.log -o \"-p $PG -k $T -c max_connections=300 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c timezone=UTC\" start >/dev/null" || setup_failed "postgres"
+  as "redis-server --port $RD --bind 127.0.0.1 --save '' --appendonly no --daemonize yes --dir $T >/dev/null" || setup_failed "redis"
+  as 'psql -q -h 127.0.0.1 -p '$PG' -U postgres -v ON_ERROR_STOP=1 -c "create role \"$OVF_DB_USER\" superuser login password '"'"'$OVF_DB_PASS'"'"'" && createdb -h 127.0.0.1 -p '$PG' -U postgres -O "$OVF_DB_USER" "$OVF_DB_NAME"' || setup_failed "database user"
+fi
+say "ready in $(( $(date +%s) - S ))s: node $NODE, CPUs $CPU"
+S=$(date +%s)
+setsid env -i taskset -c $CPU su $U -s /bin/bash -c ". $T/env; exec bash $T/cmd" </dev/null 5<&- 7>&- 8>&-; RC=$?
+say "finished in $(( $(date +%s) - S ))s"
+kill -0 $WATCH 2>/dev/null && echo "@@ovf-rc $ID $RC" >&2
+kill $WATCH 2>/dev/null; exit 0
+"""
+
+JOB_PATH = f"{R}/job-{hashlib.sha256(JOB.encode()).hexdigest()[:10]}.sh"
+
+
+def say(text):
+    print(f"[colab-overflow] {text}", file=sys.stderr, flush=True)
+
+
+class Infra(Exception):
+    """Colab could not give an answer. Says nothing about the code under test."""
+
+
+def event(name, **fields):
+    STATE.mkdir(parents=True, exist_ok=True)
+    path = STATE / "events.jsonl"
+    if path.exists() and path.stat().st_size > 5_000_000:
+        path.replace(STATE / "events.1.jsonl")
+    with path.open("a") as out:
+        out.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "event": name, **fields}) + "\n")
+
+
+def lock(name, wait=0.0, blocking=False):
+    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handle = open(RUN / name, "w")
+    end = time.time() + wait
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            return handle
+        except BlockingIOError:
+            if time.time() >= end:
+                handle.close()
+                return None
+            time.sleep(1)
+
+
+def sessions():
+    """Runtimes the gateway holds for overflow work. This tool never asks for, releases or stops one."""
+    try:
+        got = subprocess.run([GATE, "status", "--json"], capture_output=True, text=True, timeout=60)
+        runtimes = json.loads(got.stdout)["runtimes"]
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        raise Infra(f"colab-gate gave no status: {error}")
+    return [r["session"] for r in runtimes if r.get("state") == "leased" and str(r.get("job", "")).startswith("overflow")]
+
+
+def ssh_args(session):
+    return [SSH, "-o", f"ControlPath={RUN}/{session}.sock", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=20"]
+
+
+def tunnel(session):
+    """Colab allows one SSH connection per runtime, so every caller shares this one."""
+    check = [*ssh_args(session), "-O", "check", "root@colab"]
+    alive = lambda: subprocess.run(check, capture_output=True).returncode == 0
+    if alive():
+        return
+    with lock(f"{session}.tunnel", blocking=True):
+        if alive():
+            return
+        unit = f"colab-overflow-{session}"
+        # After a network drop Colab can still count the old connection and refuse a new one. This tool owns
+        # the only connection to an overflow runtime, so the second try clears whatever is left.
+        for force in ("", " --force"):
+            subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
+            subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
+            (RUN / f"{session}.sock").unlink(missing_ok=True)
+            subprocess.run(
+                ["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}", f"--setenv=PATH={os.environ['PATH']}", SSH, "-M", "-N",
+                 "-o", f"ControlPath={RUN}/{session}.sock", "-o", "StrictHostKeyChecking=no", "-o", f"UserKnownHostsFile={RUN}/known_hosts",
+                 "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8",
+                 "-o", f"ProxyCommand=colab ssh --proxy-mode{force} -s {session}", "root@colab"], capture_output=True)
+            for _ in range(30):
+                if alive():
+                    event("tunnel_up", session=session, forced=bool(force))
+                    return
+                time.sleep(1)
+    event("tunnel_failed", session=session)
+    raise Infra(f"no SSH connection to {session}")
+
+
+def remote(session, script, *args, timeout=60):
+    try:
+        return subprocess.run([*ssh_args(session), "root@colab", shlex.join(["bash", "-s", "--", *args])], input=script, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Infra(f"{session} did not answer in {timeout}s")
+
+
+def prepare(session):
+    tunnel(session)
+    done = remote(session, f"mkdir -p {R}; cat > {JOB_PATH}.$$ <<'OVF_END'\n{JOB}\nOVF_END\nmv {JOB_PATH}.$$ {JOB_PATH}\n{BOOTSTRAP}", timeout=400)
+    if done.returncode:
+        raise Infra(f"could not prepare {session}: {done.stderr.strip()[-400:]}")
+
+
+def git(root, *args, env=None):
+    return subprocess.run(["git", "-C", str(root), *args], env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def snapshot(root, scratch, head, at_commit):
+    """A commit of the worktree as it is now. Uses its own index and object folder, so the caller's repository doesn't change."""
+    if at_commit:
+        return head, dict(os.environ), False
+    index = Path(scratch, "index")
+    real = Path(git(root, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+    if real.exists():
+        shutil.copy2(real, index)
+    objects = Path(scratch, "objects")
+    objects.mkdir()
+    env = {**os.environ, "GIT_INDEX_FILE": str(index), "GIT_OBJECT_DIRECTORY": str(objects),
+           "GIT_ALTERNATE_OBJECT_DIRECTORIES": git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")}
+    new = [p for p in git(root, "ls-files", "-oz", "--exclude-standard").split("\0") if p]
+    skipped = [p for p in new if SECRET.search(p) or re.search(r"(^|/)node_modules(/|$)", p)]
+    size = sum((root / p).lstat().st_size for p in new if p not in skipped and os.path.lexists(root / p))
+    if size > MAX_UNTRACKED:
+        sys.exit(f"colab-overflow: {size >> 20} MB of untracked files here, over the {MAX_UNTRACKED >> 20} MB limit. Ignore or move them first.")
+    if skipped:
+        say(f"left out (secrets or node_modules): {', '.join(skipped[:8])}")
+    subprocess.run(["git", "-C", str(root), "add", "-A", "--", ".", *[f":(exclude,literal){p}" for p in skipped]], env=env, check=True, capture_output=True)
+    tree = git(root, "write-tree", env=env)
+    who = {f"GIT_{role}_{key}": value for role in ("AUTHOR", "COMMITTER") for key, value in (("NAME", "overflow"), ("EMAIL", "overflow@localhost"))}
+    return git(root, "commit-tree", tree, "-p", "HEAD", "-m", "overflow snapshot", env={**env, **who}), env, tree != git(root, "rev-parse", "HEAD^{tree}")
+
+
+def push(root, session, repo, commit, job, env):
+    made = remote(session, f'[ -d {R}/repos/$1 ] || git init -q --bare {R}/repos/$1', repo)
+    if made.returncode:
+        raise Infra(f"could not create the repository on {session}")
+    refs = [f"+{commit}:refs/overflow/{job}"]
+    for name in ("dev", "main", "master"):
+        if subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", f"refs/remotes/origin/{name}"], capture_output=True).returncode == 0:
+            refs.append(f"+refs/remotes/origin/{name}:refs/heads/{name}")
+    with lock(f"{session}.{repo}.push", blocking=True):
+        sent = subprocess.run(["git", "-C", str(root), "push", "--no-verify", "-q", f"root@colab:{R}/repos/{repo}", *refs],
+                              env={**env, "GIT_SSH_COMMAND": shlex.join(ssh_args(session))}, capture_output=True, text=True, timeout=600)
+    if sent.returncode:
+        raise Infra(f"upload failed: {sent.stderr.strip()[-300:]}")
+
+
+def job_env(extra):
+    """Only named values travel. A database URL sets the user and database name, and only when it points at this laptop."""
+    user, password, name = "vsl", "vsl_dev_password", "vsl_studio"
+    url = urlsplit(os.environ.get("DATABASE_URL", ""))
+    if url.hostname in ("localhost", "127.0.0.1") and url.username and url.path.strip("/"):
+        user, password, name = url.username, url.password or "", url.path.strip("/")
+    zone = os.environ.get("TZ") or os.path.realpath("/etc/localtime").partition("zoneinfo/")[2] or "UTC"
+    values = {"TZ": zone, "OVF_DB_USER": user, "OVF_DB_PASS": password, "OVF_DB_NAME": name,
+              "DATABASE_URL": f"postgresql://{user}:{password}@127.0.0.1:@PGPORT@/{name}", "REDIS_URL": "redis://127.0.0.1:@RDPORT@"}
+    for pair in extra:
+        key, eq, value = pair.partition("=")
+        if not eq or not re.fullmatch(r"[A-Za-z_]\w*", key):
+            sys.exit(f"colab-overflow: --env takes NAME=VALUE, not {pair!r}")
+        values[key] = value
+    return "\n".join(f"export {key}={shlex.quote(value)}" for key, value in values.items())
+
+
+def take_slot(wait, whole):
+    """A slot is half a runtime. More than that at once makes tests time out for no real reason."""
+    end, told, held = time.time() + wait, False, sessions()
+    if not held:
+        raise Infra("no Colab runtime is held for overflow work")
+    while True:
+        for session in held:
+            if whole:
+                locks = [lock(f"{session}.slot{i}") for i in range(SLOTS)]
+                if all(locks):
+                    return session, 0, locks
+                [handle.close() for handle in locks if handle]
+                continue
+            for i in range(SLOTS):
+                if handle := lock(f"{session}.slot{i}"):
+                    return session, i, [handle]
+        if time.time() >= end:
+            raise Infra(f"all slots stayed busy for {wait}s")
+        if not told:
+            say(f"slots are busy, waiting up to {wait}s")
+            told = True
+        time.sleep(2)
+
+
+def b64(text):
+    return base64.b64encode(text.encode()).decode()
+
+
+def run(args):
+    root = Path(git(".", "rev-parse", "--show-toplevel"))
+    inside = Path.cwd().relative_to(root)
+    command = args.command[0] if len(args.command) == 1 else shlex.join(args.command)
+    node = args.node or subprocess.run(["node", "-v"], capture_output=True, text=True).stdout.strip()
+    node = "v" + node.lstrip("v")
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", node):
+        sys.exit(f"colab-overflow: --node needs an exact version such as 22.20.0, not {node!r}")
+    values, job, code = job_env(args.env), uuid.uuid4().hex[:10], None
+    repo = re.sub(r"[^\w.-]", "-", Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent.name) + ".git"
+    try:
+        head = git(root, "rev-parse", "--verify", f"{args.commit or 'HEAD'}^{{commit}}")
+    except subprocess.CalledProcessError:
+        sys.exit(f"colab-overflow: no commit {args.commit!r} here")
+    branch = (not args.commit and git(root, "branch", "--show-current")) or "detached"
+    start, session, reason = time.time(), None, None
+    log = STATE / "logs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{job}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        session, slot, held = take_slot(args.wait, args.whole)
+        prepare(session)
+        with tempfile.TemporaryDirectory(dir=RUN) as scratch:
+            commit, env, changed = snapshot(root, scratch, head, bool(args.commit))
+            push(root, session, repo, commit, job, env)
+        say(f"job {job} on {session}: {head[:8]}{' plus uncommitted changes' if changed else ''}, log {log}")
+        argv = ["bash", JOB_PATH, job, repo, head, commit, branch, node, str(slot), str(SLOTS if args.whole else 1), "0" if args.no_db else "1", b64(values), b64(f"cd {shlex.quote(str(inside))} && {command}\n")]
+        code, reason = stream([*ssh_args(session), "root@colab", shlex.join(argv)], job, log)
+        if code is None:
+            raise Infra(reason or "the connection dropped before the command finished")
+    except (Infra, subprocess.TimeoutExpired) as error:
+        event("no_answer", job=job, session=session, why=str(error), secs=round(time.time() - start), cwd=str(root), cmd=command)
+        say(f"NO RESULT: {error}. This is not a pass or a fail. Run the command locally.")
+        return INFRA
+    event("ran", job=job, session=session, code=code, secs=round(time.time() - start), head=head, snapshot=commit, node=node, cwd=str(root), cmd=command, owner=os.environ.get("T3CODE_THREAD_ID"))
+    say(f"command exit code {code}, {round(time.time() - start)}s in all")
+    if code == INFRA:
+        say("that 75 came from the command itself, not from Colab")
+    return code
+
+
+def stream(argv, job, log):
+    found = {}
+    child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with log.open("wb") as out:
+        def pump(source, sink):
+            for line in iter(source.readline, b""):
+                mark = re.search(rb"@@ovf-(rc|infra) " + job.encode() + rb" (.*)", line)
+                if mark:
+                    found[mark[1].decode()] = mark[2].decode().strip()
+                    continue
+                out.write(line)
+                out.flush()
+                sink.write(line)
+                sink.flush()
+        pumps = [threading.Thread(target=pump, args=pair) for pair in ((child.stdout, sys.stdout.buffer), (child.stderr, sys.stderr.buffer))]
+        [thread.start() for thread in pumps]
+        [thread.join() for thread in pumps]
+    child.stdin.close()
+    child.wait()
+    return (int(found["rc"]) if "rc" in found else None), (f"setup failed: {found['infra']}" if "infra" in found else None)
+
+
+def status(args):
+    rows = []
+    for session in sessions():
+        free = sum(1 for i in range(SLOTS) if (handle := lock(f"{session}.slot{i}")) and not handle.close())
+        up = subprocess.run([*ssh_args(session), "-O", "check", "root@colab"], capture_output=True).returncode == 0
+        rows.append({"session": session, "slots": SLOTS, "free": free, "connected": up})
+    if args.json:
+        print(json.dumps(rows))
+    else:
+        print("\n".join(f"{r['session']}: {r['free']} of {r['slots']} slots free, {'connected' if r['connected'] else 'not connected'}" for r in rows) or "no Colab runtime is held for overflow work")
+    return 0 if rows else INFRA
+
+
+def up(_):
+    for session in sessions():
+        prepare(session)
+        print(f"{session} is ready")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="colab-overflow", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=VERSION)
+    commands = parser.add_subparsers(dest="verb", required=True)
+    runner = commands.add_parser("run", help="run a command on Colab against a snapshot of this worktree")
+    runner.add_argument("--wait", type=int, default=120, help="seconds to wait for a free slot (default 120)")
+    runner.add_argument("--whole", action="store_true", help="take the whole runtime: full suites and timings")
+    runner.add_argument("--commit", metavar="REV", help="test this commit, not the worktree as it is now")
+    runner.add_argument("--node", help="exact Node version (default: the one on your PATH)")
+    runner.add_argument("--no-db", action="store_true", help="skip Postgres and Redis")
+    runner.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="pass one value; never a paid key or a secret")
+    runner.add_argument("command", nargs="+", help="after --: a command, or one quoted shell line")
+    runner.set_defaults(call=run)
+    shown = commands.add_parser("status", help="held runtimes and free slots")
+    shown.add_argument("--json", action="store_true")
+    shown.set_defaults(call=status)
+    commands.add_parser("up", help="connect to and set up the held runtimes").set_defaults(call=up)
+    args = parser.parse_args()
+    try:
+        sys.exit(args.call(args))
+    except Infra as error:
+        say(f"NO RESULT: {error}")
+        sys.exit(INFRA)
+
+
+if __name__ == "__main__":
+    main()
