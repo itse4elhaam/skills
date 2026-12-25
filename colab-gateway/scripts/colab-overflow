@@ -306,6 +306,8 @@ def run(args):
     root = Path(git(".", "rev-parse", "--show-toplevel"))
     inside = Path.cwd().relative_to(root)
     command = args.command[0] if len(args.command) == 1 else shlex.join(args.command)
+    # Two suites on the same fixed ports fail like broken tests, so a forgotten flag must not skip the browser lock.
+    args.browser = args.browser or bool(re.search(r"\bplaywright\s+(test|install)\b|\btest:e2e\b", command))
     node = args.node or subprocess.run(["node", "-v"], capture_output=True, text=True).stdout.strip()
     node = "v" + node.lstrip("v")
     if not re.fullmatch(r"v\d+\.\d+\.\d+", node):

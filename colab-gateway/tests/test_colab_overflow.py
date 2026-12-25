@@ -127,6 +127,8 @@ class OverflowTest(unittest.TestCase):
             done = self.run_job("rc0", "--browser")
             self.assertEqual(done.returncode, 75)
             self.assertIn("another browser run", done.stderr)
+            for forgot in ("pnpm exec playwright test a.spec.ts", "pnpm build && pnpm test:e2e"):
+                self.assertEqual(self.run_job(forgot).returncode, 75, forgot)
             self.assertEqual(self.run_job().returncode, 0)
 
     def test_a_busy_runtime_says_run_locally(self):
