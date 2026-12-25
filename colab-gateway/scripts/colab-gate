@@ -1363,7 +1363,7 @@ LIGHT_OUTPUT_EXT = (".wav", ".mp3", ".m4a", ".aac", ".flac", ".opus", ".ogg", ".
 
 # Tokens that can sit next to `-i FILE` without naming an output. Anything not listed counts as a possible output.
 PROBE_FLAGS = {"-hide_banner", "-nostdin", "-nostats", "-y", "-n", "2>&1", "2>/dev/null"}
-PROBE_VALUE_OPTS = {"-i", "-v", "-loglevel"}
+PROBE_VALUE_OPTS = {"-i", "-v", "-loglevel", "-protocol_whitelist"}
 
 
 def ffmpeg_probe_only(args: list[str]) -> bool:
