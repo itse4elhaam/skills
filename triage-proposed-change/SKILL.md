@@ -6,7 +6,7 @@ description: >-
 
 # Triage a Proposed Change
 
-Turn a proposed change into a precise go/no-go assessment. The report is the deliverable: a fixed set of questions, each answered in one line, ending in one risk level. The human who must approve the change reads the report, not the reasoning behind it.
+Turn a proposed change into a precise go/no-go assessment. Work through thirteen questions privately, then tell the human who must approve the change what you found, in plain English. The answers are your working notes. The report is a short message written from them.
 
 **Leading words:** _reach_, every surface the change can affect; _pins_, tests or validations that lock the core behavior so a regression fails loudly; _reversible_, a change whose failure the rollback fully undoes; _silent_, a break that produces a wrong answer instead of an error — the expensive kind.
 
@@ -14,7 +14,7 @@ Turn a proposed change into a precise go/no-go assessment. The report is the del
 
 ## Workflow
 
-Answer the thirteen questions in order. Each ends on a completion criterion; do not move on until it is met. The first twelve gather evidence; question 13 assigns the level from that evidence — never before it.
+Answer the thirteen questions in order. Each ends on a completion criterion; do not move on until it is met. The first twelve gather evidence; question 13 assigns the level from that evidence — never before it. The level is decided last and reported first.
 
 ### 1. What is the change?
 
@@ -120,38 +120,54 @@ Completion: one level from the ladder, consistent with steps 3, 4, 10, 11, and 1
 | "We'll watch it in prod." | Watching is only detection, and only if something is watching. Step 11 names the detection mode; "we'll watch" with no alert is not one. |
 | "The architecture will sort itself out." | Step 13 forces a decision now, because the level gates whether the change can merge at all. |
 
-## Output format
+## The report
 
-Deliver the report in this exact order, one line per item, no prose between items:
+Write it the way you would tell a busy founder across a table: 15 seconds to scan, about 150 words for a typical change, fewer for a Low one, 220 at most for a tangled one. Apply `unslop` to it.
 
-```
-RISK: <level> — <one-line evidence citing reach/reversibility/surface>
-CHANGE: <one sentence from step 1>
-SIZE: <band> across <files>
-PINS: <named pins, or "core behavior unpinned">
-TEST CHANGES: <named existing tests, or "none">
-NEW TESTS: <named tests, or "none">
-DATA FLOW: <change or "unchanged">
-CONTRACT/SECURITY: <surfaces or "none">
-DETECTION: <loud/silent + what watches it>
-CONTAINMENT: <path or "none">
-ARCHITECTURE: <durable direction, or "none">
-REACH: <surfaces from step 3>
-UNKNOWNS: <every gap in the evidence>
-```
+**Open with the verdict.** The risk word (Low, Medium, High, Critical or Blocked), go or no-go, then one or two sentences on why, in terms of what users or the business would feel. A Blocked verdict also says what would unblock it.
+
+**Then the findings, in short groups.** Use the groups this change needs, in this order, and name them to fit:
+
+- What changes for the user, including other places it reaches and any direction it locks the codebase into.
+- What you checked, and what you did not.
+- What could break without anyone noticing, and who or what would catch it.
+- How we limit the damage or undo it, and what an undo leaves behind.
+- What it takes: rough size and files, tests to update, tests to write.
+- What is still open, including anything the proposal left unsaid.
+
+**Rank what you found.** A problem or gap that could change the approver's decision gets its own line, worst first. The smaller ones share one line that says how many there are and what they have in common, with the details ready if asked. Clean results share one sentence that names what you checked and found fine, such as "No stored data, public API or login code changes."
+
+**Say the plain meaning first, then the evidence.** The workflow's vocabulary stays in your notes: a pin becomes "a test that fails if this breaks", containment becomes "how we switch it off". A file or test name follows the sentence it supports. Gloss an engineering term the first time you need one.
+
+An example for a small shop change. Match its voice and let the groups follow your change:
+
+> **Medium risk. Go, once one test is added.** Shoppers stop seeing sold-out products in search. Undoing it is easy, but a wrong stock count would hide something you can actually sell.
+>
+> **What changes.** Sold-out products disappear from search and from the "related products" row, which uses the same code. From now on, search depends on stock counts being right.
+>
+> **What I checked.** A test already fails if search returns the wrong products (`search.test.ts`), and it needs no edits. No stored data, public API or login code changes. I didn't check how quickly stock counts update after a restock.
+>
+> **What could break quietly.** If a count is late, a product vanishes with no error, and no alert watches for that.
+>
+> **Undoing it.** Revert and redeploy. Nothing is left behind.
+>
+> **What it takes.** About 10 to 20 lines in `search.ts`, plus a new test that a restocked product comes back.
+>
+> **Still open.** Should a sold-out product show up when someone searches its exact name? The proposal doesn't say.
 
 ## Verification
 
-Before delivering, confirm every item:
+Check the report against your notes before delivering:
 
-- The RISK line cites evidence from the workflow, not an impression.
-- Every behavior the change touches is pinned or flagged unpinned — never silently assumed covered.
-- The SIZE band matches the reach, and the files are named.
-- DATA FLOW and CONTRACT/SECURITY are answered even when the answer is "none" — an empty answer is a claim, not an omission.
-- DETECTION names who or what watches, not a vague "monitoring".
-- UNKNOWNS lists every gap, including anything the proposal left unspecified.
-- The report is written for the human who must approve: product language first, engineering terms glossed.
+- The verdict rests on evidence from the workflow, and the risk word matches the ladder.
+- Every behavior the change touches is either covered by a named test or called out as uncovered.
+- The size fits the reach, and the files are named.
+- Data flow, contracts and security are each answered, even when the answer is one shared "nothing changes" sentence. Silence reads as "not checked".
+- What would catch a failure is a specific test, alert or person, or the report says nothing would.
+- Every problem and gap in your notes is in the report, on its own line or counted in the shared one.
+- The report is within its word limit. If it runs over, move findings to the shared line.
+- Someone who has never opened the code can follow every sentence.
 
 ## Done when
 
-The human who must approve the change can answer, from the report alone: how risky it is and why, how big it is, what it breaks, what it needs, whether it moves data, and what architecture it commits to — and has one level to accept, gate, or reject.
+From the report alone, the human who must approve the change can say how risky it is and why, what users would notice, what could go wrong, what it takes to land and undo, and what is still unknown. They have one verdict to accept, gate, or reject.
