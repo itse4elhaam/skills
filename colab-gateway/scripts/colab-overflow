@@ -15,6 +15,7 @@ STATE = Path(os.environ.get("COLAB_OVERFLOW_STATE", Path.home() / ".local/state/
 RUN = Path(os.environ.get("COLAB_OVERFLOW_RUN", "/dev/shm/colab-overflow"))
 GATE = os.environ.get("COLAB_OVERFLOW_GATE", "colab-gate")
 SSH = os.environ.get("COLAB_OVERFLOW_SSH", "ssh")
+GATE_TIMEOUT = float(os.environ.get("COLAB_OVERFLOW_GATE_TIMEOUT", 60))
 SLOTS = 2
 MAX_UNTRACKED = 200 * 1024 * 1024
 SECRET = re.compile(r"(^|/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)|.*(credential|secret|token)s?\.json|\.npmrc|\.netrc)$", re.I)
@@ -129,13 +130,32 @@ def lock(name, wait=0.0, blocking=False):
 
 
 def sessions():
-    """Runtimes the gateway holds for overflow work. This tool never asks for, releases or stops one."""
+    """Runtimes the gateway holds for overflow work. This tool never asks for, releases or stops one.
+
+    The gateway asks Colab over the network and can stall on a loaded laptop, so its last answer is reused:
+    for 5 minutes without asking, and for an hour when it doesn't answer. A runtime that has gone still ends in NO RESULT.
+    """
+    seen = RUN / "sessions.json"
     try:
-        got = subprocess.run([GATE, "status", "--json"], capture_output=True, text=True, timeout=60)
+        known, age = json.loads(seen.read_text()), time.time() - seen.stat().st_mtime
+    except (OSError, ValueError):
+        known, age = [], float("inf")
+    if known and age < 300:
+        return known
+    try:
+        got = subprocess.run([GATE, "status", "--json"], capture_output=True, text=True, timeout=GATE_TIMEOUT)
         runtimes = json.loads(got.stdout)["runtimes"]
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
+        if known and age < 3600:
+            event("gate_stalled", why=str(error), using=known, age_s=round(age))
+            return known
         raise Infra(f"colab-gate gave no status: {error}")
-    return [r["session"] for r in runtimes if r.get("state") == "leased" and str(r.get("job", "")).startswith("overflow")]
+    held = [r["session"] for r in runtimes if r.get("state") == "leased" and str(r.get("job", "")).startswith("overflow")]
+    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
+    part = RUN / f"sessions.{os.getpid()}"
+    part.write_text(json.dumps(held))
+    part.replace(seen)
+    return held
 
 
 def ssh_args(session):

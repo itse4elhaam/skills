@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -106,6 +107,15 @@ class OverflowTest(unittest.TestCase):
         done = self.run_job()
         self.assertEqual(done.returncode, 75)
         self.assertIn("no Colab runtime is held", done.stderr)
+
+    def test_a_stalled_gateway_does_not_stop_a_known_runtime(self):
+        self.assertEqual(self.run_job().returncode, 0)
+        seen = self.tmp / "run/sessions.json"
+        stalled = {"COLAB_OVERFLOW_GATE": self.script("stalled", "#!/bin/sh\nexec sleep 30\n"), "COLAB_OVERFLOW_GATE_TIMEOUT": "1"}
+        for age, code in ((0, 0), (1000, 0), (4000, 75)):
+            then = time.time() - age
+            os.utime(seen, (then, then))
+            self.assertEqual(self.run_job(**stalled).returncode, code, age)
 
     def test_a_busy_runtime_says_run_locally(self):
         import fcntl
