@@ -152,18 +152,22 @@ def tunnel(session):
         if alive():
             return
         unit = f"colab-overflow-{session}"
-        subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
-        (RUN / f"{session}.sock").unlink(missing_ok=True)
-        subprocess.run(
-            ["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}", f"--setenv=PATH={os.environ['PATH']}", SSH, "-M", "-N",
-             "-o", f"ControlPath={RUN}/{session}.sock", "-o", "StrictHostKeyChecking=no", "-o", f"UserKnownHostsFile={RUN}/known_hosts",
-             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "-o", "ExitOnForwardFailure=yes",
-             "-o", f"ProxyCommand=colab ssh --proxy-mode -s {session}", "root@colab"], capture_output=True)
-        for _ in range(60):
-            if alive():
-                event("tunnel_up", session=session)
-                return
-            time.sleep(1)
+        # After a network drop Colab can still count the old connection and refuse a new one. This tool owns
+        # the only connection to an overflow runtime, so the second try clears whatever is left.
+        for force in ("", " --force"):
+            subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True)
+            subprocess.run(["systemctl", "--user", "reset-failed", unit], capture_output=True)
+            (RUN / f"{session}.sock").unlink(missing_ok=True)
+            subprocess.run(
+                ["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}", f"--setenv=PATH={os.environ['PATH']}", SSH, "-M", "-N",
+                 "-o", f"ControlPath={RUN}/{session}.sock", "-o", "StrictHostKeyChecking=no", "-o", f"UserKnownHostsFile={RUN}/known_hosts",
+                 "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8",
+                 "-o", f"ProxyCommand=colab ssh --proxy-mode{force} -s {session}", "root@colab"], capture_output=True)
+            for _ in range(30):
+                if alive():
+                    event("tunnel_up", session=session, forced=bool(force))
+                    return
+                time.sleep(1)
     event("tunnel_failed", session=session)
     raise Infra(f"no SSH connection to {session}")
 
@@ -359,7 +363,7 @@ def main():
     commands = parser.add_subparsers(dest="verb", required=True)
     runner = commands.add_parser("run", help="run a command on Colab against a snapshot of this worktree")
     runner.add_argument("--wait", type=int, default=120, help="seconds to wait for a free slot (default 120)")
-    runner.add_argument("--whole", action="store_true", help="take the whole runtime: full suites, browser tests, timings")
+    runner.add_argument("--whole", action="store_true", help="take the whole runtime: full suites and timings")
     runner.add_argument("--commit", metavar="REV", help="test this commit, not the worktree as it is now")
     runner.add_argument("--node", help="exact Node version (default: the one on your PATH)")
     runner.add_argument("--no-db", action="store_true", help="skip Postgres and Redis")

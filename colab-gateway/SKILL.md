@@ -57,16 +57,17 @@ When the laptop is busy, any thread may run a test suite, typecheck, lint or bui
 
 ```bash
 colab-overflow status                                                       # free slots
-colab-overflow run -- pnpm exec vitest run apps/worker/test/x.test.ts       # this worktree as it is now, uncommitted edits included
+colab-overflow run -- 'pnpm build && pnpm exec vitest run <files>'           # this worktree as it is now, uncommitted edits included
 colab-overflow run --commit <sha> -- 'pnpm build && pnpm exec vitest run'   # a commit, from any checkout of the repo
-colab-overflow run --whole -- pnpm test                                     # both slots: suites that time things or bind fixed ports
+colab-overflow run --whole -- pnpm test                                     # both slots: full suites and timings
 ```
 
-Each job gets a fresh copy of the code, a clean dependency install, the Node version on your PATH (`--node` overrides), and its own Postgres 16 and Redis 7.4 through `DATABASE_URL` and `REDIS_URL`. Your worktree is only read, so files a job writes (`dist`, snapshots, reports) do not come back. The log path is printed.
+Each job gets a fresh copy of the code, a clean dependency install, the Node version on your PATH (`--node` overrides), and its own Postgres 16 and Redis 7.4 through `DATABASE_URL` and `REDIS_URL`. Your worktree is only read, so files a job writes (`dist`, snapshots, reports) do not come back, and nothing is built yet when your command starts: put the build in the command. The log path is printed.
 
-- **Exit code:** it is the command's own. **75 with `NO RESULT` means Colab gave no answer**: neither a pass nor a fail. Run the command locally.
+- **Exit code:** it is the command's own. Don't pipe `colab-overflow` into `tail` or `grep`, which hides it; read the log. **75 with `NO RESULT` means Colab gave no answer**: neither a pass nor a fail. Run the command locally.
 - **When to switch:** never move work that is running. Switch between laptop and Colab only at a clean point, such as after a commit or between two checks. If you have to leave Colab, let the job finish or rerun it locally from the start. Never combine half a run from each.
 - **Quality:** run the same checks at the same depth. A failure on Colab is a failure; look into it, don't skip it. The pre-push hook still runs locally.
+- **Differences:** Colab has FFmpeg 6.1 and the laptop 4.4. A clip-check bug that only shows on 4.4 passed on Colab, so run tests that call FFmpeg on the laptop too. Stopwatch tests can fail when both slots are busy; rerun that file alone, don't skip it. Browser tests are untried there.
 - **Comparisons:** take both sides of a before/after timing on the same machine.
 - **Keep local:** work that needs his browser, a paid key, a secret, or files outside the repo. `.env*` and key files are never uploaded; don't pass secrets with `--env`.
 - **Slots:** there are two per runtime, 4 CPUs each. `--wait` (default 120 s) sets how long to queue before exit 75.
