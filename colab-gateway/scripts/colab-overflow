@@ -45,10 +45,10 @@ su ovf0 -c "/usr/lib/postgresql/16/bin/initdb -D $R/pgtpl -U postgres --auth=tru
 touch $R/.ready-2; echo ready
 """
 
-# argv: id repo head snapshot branch node slot slots db env(b64) command(b64)
+# argv: id repo head snapshot branch node slot slots db env(b64) command(b64) browser
 JOB = r"""
 set -uo pipefail
-ID=$1 REPO=$2 HEAD=$3 SNAP=$4 BRANCH=$5 NODE=$6 SLOT=$7 WIDTH=$8 DB=$9 ENVB=${10} CMDB=${11}
+ID=$1 REPO=$2 HEAD=$3 SNAP=$4 BRANCH=$5 NODE=$6 SLOT=$7 WIDTH=$8 DB=$9 ENVB=${10} CMDB=${11} BROWSER=${12}
 R=/content/overflow J=$R/jobs/$ID T=/dev/shm/ovf-$ID; W=$J/src
 say(){ echo "[colab] $*" >&2; }
 U=ovf$SLOT H=$R/ovf$SLOT
@@ -80,6 +80,13 @@ S=$(date +%s)
 su $U -c "git clone -q --shared --no-checkout $R/repos/$REPO $W" && as "git checkout -q -B '$BRANCH' $HEAD && git fetch -q origin refs/overflow/$ID && git read-tree -u --reset $SNAP && git reset -q" || setup_failed "checkout"
 if [ -f $W/pnpm-lock.yaml ]; then as "pnpm install --frozen-lockfile --prefer-offline --store-dir $H/store --reporter=append-only >$T/install.log 2>&1" || { tail -20 $T/install.log >&2; setup_failed "pnpm install"; }
 elif [ -f $W/package-lock.json ]; then as "npm ci >$T/install.log 2>&1" || { tail -20 $T/install.log >&2; setup_failed "npm ci"; }; fi
+if [ $BROWSER = 1 ]; then
+  [ -x $W/node_modules/.bin/playwright ] || setup_failed "no Playwright in this project's root"
+  V=$(as "node_modules/.bin/playwright --version" | tr -cd '0-9.')
+  # System libraries need root, once per Playwright version. The browser itself lives in the slot user's home.
+  ( flock 6; [ -f $R/.browser-$V ] || { DEBIAN_FRONTEND=noninteractive PATH=$R/node/$NODE/bin:$PATH $W/node_modules/.bin/playwright install-deps chromium >$T/browser.log 2>&1 && touch $R/.browser-$V; }; ) 6>$R/.browser.lock || { tail -20 $T/browser.log >&2; setup_failed "browser libraries"; }
+  as "node_modules/.bin/playwright install chromium >$T/chromium.log 2>&1" || { tail -20 $T/chromium.log >&2; setup_failed "browser download"; }
+fi
 if [ $DB = 1 ]; then
   cp -a $R/pgtpl $T/pg; chown -R $U $T/pg
   as "pg_ctl -D $T/pg -w -l $T/pg.log -o \"-p $PG -k $T -c max_connections=300 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c timezone=UTC\" start >/dev/null" || setup_failed "postgres"
@@ -314,13 +321,17 @@ def run(args):
     log = STATE / "logs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{job}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     try:
+        # Browser suites start their servers on fixed ports, so only one runs at a time. It queues before it takes a slot.
+        browser = lock("browser", wait=args.wait) if args.browser else None
+        if args.browser and not browser:
+            raise Infra(f"another browser run was still going after {args.wait}s")
         session, slot, held = take_slot(args.wait, args.whole)
         prepare(session)
         with tempfile.TemporaryDirectory(dir=RUN) as scratch:
             commit, env, changed = snapshot(root, scratch, head, bool(args.commit))
             push(root, session, repo, commit, job, env)
         say(f"job {job} on {session}: {head[:8]}{' plus uncommitted changes' if changed else ''}, log {log}")
-        argv = ["bash", JOB_PATH, job, repo, head, commit, branch, node, str(slot), str(SLOTS if args.whole else 1), "0" if args.no_db else "1", b64(values), b64(f"cd {shlex.quote(str(inside))} && {command}\n")]
+        argv = ["bash", JOB_PATH, job, repo, head, commit, branch, node, str(slot), str(SLOTS if args.whole else 1), "0" if args.no_db else "1", b64(values), b64(f"cd {shlex.quote(str(inside))} && {command}\n"), "1" if args.browser else "0"]
         code, reason = stream([*ssh_args(session), "root@colab", shlex.join(argv)], job, log)
         if code is None:
             raise Infra(reason or "the connection dropped before the command finished")
@@ -386,6 +397,7 @@ def main():
     runner.add_argument("--whole", action="store_true", help="take the whole runtime: full suites and timings")
     runner.add_argument("--commit", metavar="REV", help="test this commit, not the worktree as it is now")
     runner.add_argument("--node", help="exact Node version (default: the one on your PATH)")
+    runner.add_argument("--browser", action="store_true", help="set up Playwright's Chromium first; one browser run at a time")
     runner.add_argument("--no-db", action="store_true", help="skip Postgres and Redis")
     runner.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="pass one value; never a paid key or a secret")
     runner.add_argument("command", nargs="+", help="after --: a command, or one quoted shell line")

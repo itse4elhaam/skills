@@ -117,6 +117,18 @@ class OverflowTest(unittest.TestCase):
             os.utime(seen, (then, then))
             self.assertEqual(self.run_job(**stalled).returncode, code, age)
 
+    def test_one_browser_run_at_a_time_and_others_keep_going(self):
+        import fcntl
+        import shlex
+        self.assertEqual(self.run_job("rc0", "--browser").returncode, 0)
+        self.assertEqual(shlex.split((self.root / "argv").read_text())[-1], "1")
+        with open(self.tmp / "run/browser", "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            done = self.run_job("rc0", "--browser")
+            self.assertEqual(done.returncode, 75)
+            self.assertIn("another browser run", done.stderr)
+            self.assertEqual(self.run_job().returncode, 0)
+
     def test_a_busy_runtime_says_run_locally(self):
         import fcntl
         (self.tmp / "run").mkdir()
@@ -132,10 +144,10 @@ class OverflowTest(unittest.TestCase):
         import base64
         import shlex
         self.run_job(DATABASE_URL="postgresql://boss:hunter2@db.example.com/prod")
-        sent = base64.b64decode(shlex.split((self.root / "argv").read_text())[-2]).decode()
+        sent = base64.b64decode(shlex.split((self.root / "argv").read_text())[11]).decode()
         self.assertNotIn("hunter2", sent)
         self.run_job(DATABASE_URL="postgresql://vsl:local@127.0.0.1:55432/mine")
-        self.assertIn("vsl:local@127.0.0.1:@PGPORT@/mine", base64.b64decode(shlex.split((self.root / "argv").read_text())[-2]).decode())
+        self.assertIn("vsl:local@127.0.0.1:@PGPORT@/mine", base64.b64decode(shlex.split((self.root / "argv").read_text())[11]).decode())
 
 
 if __name__ == "__main__":

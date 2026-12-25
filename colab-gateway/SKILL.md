@@ -59,6 +59,7 @@ When the laptop is busy, any thread may run a test suite, typecheck, lint or bui
 colab-overflow status                                                       # free slots
 colab-overflow run -- 'pnpm build && pnpm exec vitest run <files>'           # this worktree as it is now, uncommitted edits included
 colab-overflow run --commit <sha> -- 'pnpm build && pnpm exec vitest run'   # a commit, from any checkout of the repo
+colab-overflow run --browser -- 'pnpm build && pnpm test:e2e'                 # Playwright, headless Chromium
 colab-overflow run --whole -- pnpm test                                     # both slots: full suites and timings
 ```
 
@@ -67,9 +68,10 @@ Each job gets a fresh copy of the code, a clean dependency install, the Node ver
 - **Exit code:** it is the command's own. Don't pipe `colab-overflow` into `tail` or `grep`, which hides it; read the log. **75 with `NO RESULT` means Colab gave no answer**: neither a pass nor a fail. Run the command locally.
 - **When to switch:** never move work that is running. Switch between laptop and Colab only at a clean point, such as after a commit or between two checks. If you have to leave Colab, let the job finish or rerun it locally from the start. Never combine half a run from each.
 - **Quality:** run the same checks at the same depth. A failure on Colab is a failure; look into it, don't skip it. The pre-push hook still runs locally.
-- **Differences:** Colab has FFmpeg 6.1 and the laptop 4.4. A clip-check bug that only shows on 4.4 passed on Colab, so run tests that call FFmpeg on the laptop too. Stopwatch tests can fail when both slots are busy; rerun that file alone, don't skip it. Browser tests are untried there.
+- **Differences:** Colab has FFmpeg 6.1 and the laptop 4.4. A clip-check bug that only shows on 4.4 passed on Colab, so run tests that call FFmpeg on the laptop too. Stopwatch tests can fail when both slots are busy; rerun that file alone, don't skip it. Colab has far fewer fonts, so check a layout or text-fit failure on the laptop before you change code for it.
 - **Comparisons:** take both sides of a before/after timing on the same machine.
 - **Keep local:** work that needs his browser, a paid key, a secret, or files outside the repo. `.env*` and key files are never uploaded; don't pass secrets with `--env`.
+- **Browser tests:** `--browser` installs the Chromium that the project's Playwright version asks for. One browser run goes at a time, because the suites use fixed ports; the next one queues without holding a slot. Traces and screenshots stay on Colab and are deleted with the job, so rerun a failing spec on the laptop to look at it.
 - **Slots:** there are two per runtime, 4 CPUs each. `--wait` (default 120 s) sets how long to queue before exit 75.
 - **Leases:** the tool uses leases whose job name starts with `overflow`. It never requests, releases or stops a runtime, and neither should you. To add capacity: `colab-gate acquire --cpu --job overflow-cpu-N`, then `colab-overflow up`.
 - **Trouble:** `~/.local/state/colab-overflow/events.jsonl` records every run and every no-answer with its reason. The shared SSH connection is the user unit `colab-overflow-<session>`; the next call reopens it if it drops.
