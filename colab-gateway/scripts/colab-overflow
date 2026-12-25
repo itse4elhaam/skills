@@ -57,16 +57,17 @@ setup_failed(){ say "setup failed ($1), so nothing was tested"; echo "@@ovf-infr
 exec 8>$R/.slot$SLOT; flock -w 30 8 || setup_failed "slot still busy"
 [ $WIDTH -gt 1 ] && { exec 7>$R/.slot1; flock -w 30 7 || setup_failed "slot still busy"; }
 trap finish EXIT; reap KILL
+# Colab mounts /dev/shm noexec and some tests run scripts from their temp folder, so TMPDIR is on disk.
 # One slot is half the cores, with both threads of each core.
 mapfile -t CPUS < <(lscpu -p=CPU,CORE | grep -v '^#' | sort -t, -k2n -k1n | cut -d, -f1)
 N=$(( ${#CPUS[@]} / 2 * WIDTH )); CPU=$(IFS=,; echo "${CPUS[*]:$(( SLOT * ${#CPUS[@]} / 2 )):$N}")
-install -d -o $U $J $T $T/tmp
+install -d -o $U $J $J/tmp $T
 ( flock 6; [ -x $R/node/$NODE/bin/node ] || { rm -rf $R/node/$NODE.part; mkdir $R/node/$NODE.part
   curl -fsSL https://nodejs.org/dist/$NODE/node-$NODE-linux-x64.tar.gz | tar xz --no-same-owner --strip-components=1 -C $R/node/$NODE.part || exit 1
   PATH=$R/node/$NODE.part/bin:$PATH npm i -g --force corepack@latest >/dev/null 2>&1 || exit 1  # the bundled one can be too old for the project's pnpm
   PATH=$R/node/$NODE.part/bin:$PATH corepack enable && mv $R/node/$NODE.part $R/node/$NODE; }; ) 6>$R/.node.lock || setup_failed "node $NODE"
 PG=$((20000 + SLOT * 10)); RD=$((PG + 1))
-{ echo "export HOME=$H TMPDIR=$T/tmp COREPACK_HOME=$H/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 LANG=C.UTF-8 TURBO_TELEMETRY_DISABLED=1"
+{ echo "export HOME=$H TMPDIR=$J/tmp COREPACK_HOME=$H/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0 LANG=C.UTF-8 TURBO_TELEMETRY_DISABLED=1"
   echo "export PATH=$R/node/$NODE/bin:/usr/lib/postgresql/16/bin:/usr/local/bin:/usr/bin:/bin"
   base64 -d <<<"$ENVB"; echo; echo "cd $W"; } > $T/env
 sed -i "s/@PGPORT@/$PG/g; s/@RDPORT@/$RD/g" $T/env
