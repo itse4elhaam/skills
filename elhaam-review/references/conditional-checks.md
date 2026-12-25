@@ -5,6 +5,7 @@ Read the section routed by the relevant lens. Apply it to the changed contract a
 ## Test confidence
 
 - **Black-box testing.** Exercise the public consumer path with real internal wiring; fake external boundaries. Prefer integration tests for permutations, browser/native-UI tests for environment-specific behavior.
+- **Test doubles.** Climb the ladder in order: real collaborators, fakes, stubs, spies, mocks last. Back fakes with a contract test against the real implementation, and treat heavy module mocking as a design finding (a missing seam) rather than a reason to add more mocks.
 - **Database guarantees.** Test authorization, constraints, transactions, and concurrency against real database behavior. Include legitimate success alongside rejection.
 - **Independent expectations.** Use known outcomes, not the implementation to calculate its own expected answer.
 - **Production fidelity.** Packaging changes need the built/installed entry point. Test counts, source-text checks, and isolated helper tests alone do not prove the shipped journey.
