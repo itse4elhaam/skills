@@ -40,6 +40,7 @@ AI agent skills for code review, Git workflows, documentation, and structured da
 | **diagnosing-bugs** | Diagnose bugs through a symptom-specific feedback loop, with a separate incident-evidence route for intermittent failures, recovery and unverified causes. |
 | **missed-asks** | Read-only audit of linked conversations against delivered work. Reports only forgotten, partial or unverified requests, preserving corrections and explicit deferrals. |
 | **thread-grouping** | Never group T3 Code threads or create thread groups unless the user explicitly asks to group threads. |
+| **thread-search** | Search every past T3 Code thread, subagent threads included, through the `thread-search` command. Points agents at the full thread before they rely on a snippet. |
 | **thread-title** | Check the current title on follow-up user prompts and update it when the active work changes. |
 | **logging-and-monitoring** | Leave durable, bounded diagnostic evidence when implementing runtime behavior so an agent can trace a later failure without reproducing it. |
 | **implementation-ownership** | Decision-oriented ownership review of an agent-implemented change: the problem it solves, why this approach, its assumptions, failure modes and detection signals, and the smallest safe rollback — ending in one approval recommendation at a named understanding level. The approval review; complements understand-code-like-an-owner's explanation. |
