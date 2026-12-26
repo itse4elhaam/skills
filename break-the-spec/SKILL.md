@@ -1,22 +1,17 @@
 ---
 name: break-the-spec
-description: Use this skill when the user gives you initial requirements, asks you to build something e2e or ship a fix.
+description: Mandatory before coding, designing a pipeline, or splitting a feature into tickets or subagents (including mid-thread pivots into building). Skip only for trivial one-file fixes.
 ---
 
 # Break the spec
 
-Your purpose is to dissect the issue more than just the surface that's visible.
+Dissect the proposed solution before writing code or launching builders, so spec bugs never ship.
 
-You do this by walking down the decision trees and logical pathways of the _proposed_ solution to the given requirements.
+1. **Surface hidden assumptions:** Walk the decision trees and logical pathways of the proposed solution. For each assumption holding it up, ask: *what if it is false?*
+2. **Dry-run every seam (including production scale & ordering):**
+   - Trace positive, negative, and boundary cases across module/step seams.
+   - Check **production scale, timeouts, and cost/ordering math** (e.g., 60–120 min production workloads vs. 1-min demos; cheap steps before expensive ones).
+3. **Align on scope:** Present the loopholes and failing edge cases to the user and confirm which are in scope now vs. deferred.
+4. **Lock into tickets/prompts (zero handoff drift):** Fold every agreed invariant into the live todo list and—before launching subagents or splitting PRs—verify every agreed edge case explicitly appears in a child brief/ticket.
 
-For all of the pathways, figure out which assumptions are holding it up, and then answer this for each of the assumptions: what if they are not present?
-
-Then, before implementing anything **dry run** all of the seams of this implementation (spend time on this)
-
-As the result of the dry run, figure out the loopholes in your implementation, positive case failure, negative case failure and edge cases that are failing
-
-Inform the user about the cases that you have figured and align with them on this: Are they within the scope of this implementation or going outside of it?
-
-If they are within the implementation scope, fix them within the part of the first ongoing implementation and include them in the todo lists/chunking you do.
-
-The ultimate goal is reduce the rework required from requirements to shipping.
+Goal: eliminate spec-level rework between requirements and shipping.

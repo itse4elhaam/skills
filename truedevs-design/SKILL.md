@@ -1,6 +1,7 @@
 ---
 name: truedevs-design
 description: Design and copy rules for TrueDevs marketing sections and local design-review boards in the site's warm paper-and-line visual language. Use when drafting, mocking or reviewing a TrueDevs section.
+disable-model-invocation: true
 ---
 
 # TrueDevs design

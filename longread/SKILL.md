@@ -1,6 +1,7 @@
 ---
 name: longread
 description: "Longread: write a long-form article as a Postplan page in Elhaam's house reading style. Use when asked for a postplan or page to read, an article or write-up \"the way I like it\", or to turn research into a page to read."
+disable-model-invocation: true
 ---
 
 # Longread
@@ -53,6 +54,7 @@ House voice and visuals:
 - Data books and study pages follow the same rule and must be readable on their own. Start with the short answer, put a question in each heading, and define every term on first use. Leave out file paths, IDs, column names, p-values and placeholders like "(a data file)". He found a data book written as "organised text" unreadable.
 - The part that applies the story to the reader says it is your reading, not the source's words.
 - A quote points at its moment: a `cite` with a timestamp, or a watch card that opens the video there.
+- When the story draws on two or more videos, add a playlist chapter near the end: `.row` items in watch order, each linked at its best minute, with its length and one line on what the reader gets. Add one link that plays them all (`https://www.youtube.com/watch_videos?video_ids=ID1,ID2`; it starts every video at 0:00, so say so). The article still carries what each video says, so the reader can skip the videos (Elhaam, 2026-12-24: "Would've preferred stuff from this to be here" and "In future would want things to be a part of the longread").
 
 ## 4. Verify
 

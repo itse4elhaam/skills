@@ -1,6 +1,7 @@
 ---
 name: bug-explainer
 description: Use when a bug found by an agent (static analysis or testing) must be explained to a human who did not write the code — after an audit or on demand ("explain this bug to me"). Produces a symptom-first, plain-language bug report a non-implementer can act on.
+disable-model-invocation: true
 ---
 
 # Bug Explainer

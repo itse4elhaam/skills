@@ -1,6 +1,7 @@
 ---
 name: ux-hill-climb
 description: Improve an app's UI/UX against competitor workflows through parallel outcome research, recorded before/after iterations, and fresh independent reviews until the outcome is approved.
+disable-model-invocation: true
 ---
 
 # UX hill climb

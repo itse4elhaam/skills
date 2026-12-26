@@ -1,93 +1,11 @@
 ---
 name: github-cli
-description: Use for every GitHub read or write, including repositories, issues, pull requests, reviews, comments, and checks. Uses `gh`, never the GitHub connector, and `gh api graphql` for structured data.
+description: Use for every GitHub read or write (repos, issues, PRs, reviews, comments, checks). Uses `gh`, never the GitHub connector, and `gh api graphql` for structured data.
 ---
 
-# GitHub through gh
+# GitHub through `gh`
 
-## Account and tool
-
-- Use the GitHub CLI (`gh`) for all GitHub reads and writes. Never call the GitHub connector or any of its tools, including for lookups, verification, or fallback: it uses a different account. Carry this rule into any delegated GitHub work.
-- Prefer ordinary `gh` subcommands for direct operations such as creating an issue. Use the host PR link and watch tools when required after a CLI operation.
-- Before the first GitHub write to a host in a task, check the effective account with `gh api graphql --hostname <host> -f query='{ viewer { login } }' --jq .data.viewer.login`. On github.com, use `itse4elhaam` unless the user explicitly requests a different account. If the account differs or authentication fails, stop the write and report the blocker. If `gh` is unavailable, report that instead of falling back to the connector.
-- Verify the target repository and account to assign or mention. Put multiline issue bodies and comments in temporary files and pass them with `--body-file`. Read back the result through `gh`.
-
-## GraphQL first
-
-Use `gh api graphql` as the default for structured GitHub data. Use REST endpoints or `gh pr view --json` only when the data is flat, the GraphQL API cannot expose it, or a command is only for quick PR detection.
-
-### Core rule
-
-If you are about to run `gh api repos/...`, `gh pr view --json`, or multiple REST calls to reconstruct relationships, stop and ask: **is this task-shaped data — naturally a graph?** If yes, use GraphQL.
-
-Good GraphQL fits:
-- PR review threads with comments and resolution state
-- Review bodies grouped by reviewer and state
-- Issue/PR comments plus author metadata
-- Nested repository, commit, check, project, or timeline data
-
-Acceptable non-GraphQL fits:
-- Detecting the current PR number or branch quickly
-- Running an existing high-level `gh` workflow command (`gh pr checks`, `gh pr checkout`)
-- GitHub functionality that is absent from the GraphQL schema after checking docs/introspection
-
-When you fall back, state the reason in the final notes.
-
-### Host qualification
-
-Every `gh api graphql` call must include `--hostname "$HOST"`. The host value is either:
-
-- **Provided by a calling skill** (e.g. `posting-pr-review-comments` passes its resolved `$HOST` and `$GH_REPO`). Use those variables directly.
-- **Derived from the current repo** when called standalone (no caller-provided host):
-  ```bash
-  REPO_URL=$(gh repo view --json url --jq .url)
-  HOST=$(python3 -c "import urllib.parse,sys; print(urllib.parse.urlparse(sys.argv[1]).hostname)" "$REPO_URL")
-  ```
-  Derive `$REPO` from `$HOST` and caller-provided target, or from `gh repo view` in standalone mode.
-
-When a caller provides host and repo variables, always prefer them over local derivation. Append `--hostname "$HOST"` to every `gh api graphql` invocation.
-
-### Workflow
-
-1. **Discover the shape.** Research the current GitHub GraphQL docs or introspect the schema before assuming fields exist.
-   ```bash
-   gh api graphql -f query='query { __type(name: "PullRequest") { fields { name } } }' --hostname "$HOST"
-   ```
-   Completion: you know the type, field names, and pagination boundaries you need.
-
-2. **Use variables, not string interpolation.** Pass strings with `-f`; pass ints/bools/null with `-F`. Owner/repo variables must come from the canonical target when provided by a caller.
-   ```bash
-   gh api graphql -f owner="$OWNER" -f repo="$REPO" -F pr="$PR" \
-     -f query='query($owner: String!, $repo: String!, $pr: Int!) { ... }' \
-     --hostname "$HOST"
-   ```
-   Completion: shell values are not embedded inside the GraphQL text.
-
-3. **Paginate deliberately.** Every connection needs an explicit pagination plan with `pageInfo { hasNextPage endCursor }`. Use `--paginate --slurp` only for one verified cursor path; page nested or independent connections with separate task-shaped queries.
-   Completion: no `first: 100` assumption is left as a hidden truncation risk.
-
-4. **Keep queries task-shaped.** Fetch exactly the fields required for the decision. Do not paste a universal mega-query unless you need every branch of it.
-   Completion: the response can be explained in one sentence.
-
-5. **For mutations, batch with aliases only after verifying IDs.** Example shape: `a: resolveReviewThread(...)`, `b: resolveReviewThread(...)`.
-   Completion: every mutation target came from a fresh GraphQL read.
-
-### PR review field map
-
-Research current docs first, then usually inspect:
-
-| Need | GraphQL area |
-|---|---|
-| Review-level bodies | `PullRequest.reviews` |
-| Inline threads | `PullRequest.reviewThreads` |
-| Thread state | `PullRequestReviewThread.isResolved`, `isOutdated` |
-| Thread comments | `PullRequestReviewThread.comments` |
-| Top-level PR conversation | `PullRequest.comments` |
-| Reviewer identity | `author { login __typename }` |
-
-### Common mistakes
-
-- Using REST because it is shorter, then manually rebuilding thread structure.
-- Running one paginated query with several connections and assuming all nested connections paginated.
-- Treating bot and human comments the same before checking `author.__typename`, login suffixes, and review context.
-- Hardcoding old schema fields instead of checking docs or introspection.
+- **CLI only, never connector:** Use `gh` for every GitHub read and write. Never fall back to the GitHub connector (wrong account). Carry this rule into delegated work.
+- **Verify account before writing:** Before the first write on a host, confirm the active `gh` login (`itse4elhaam` on `github.com` unless asked otherwise). Stop and report if auth differs or fails.
+- **GraphQL first for structured data:** Use `gh api graphql` (always with `--hostname`) for nested/graph data (PR review threads, reviews, comments, checks); use flat `gh` subcommands for simple operations. Pass multiline bodies via `--body-file`.
+- **Discover syntax progressively:** Run `gh <subcommand> --help` or read [REFERENCE.md](REFERENCE.md) for GraphQL host qualification, variables, pagination, and field maps.

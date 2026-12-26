@@ -1,6 +1,7 @@
 ---
 name: understand-code-like-an-owner
 description: Use when explaining code to someone who did not write it — how a module or feature works, onboarding to a codebase area, or the understand phase before explaining a bug. Produces an ownership-grade data-flow narrative in the reader's product language.
+disable-model-invocation: true
 ---
 
 # Understand Code Like an Owner

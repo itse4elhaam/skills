@@ -1,6 +1,7 @@
 ---
 name: hybrid-skill
 description: Improve a skill by turning it into a hybrid. A script owns the repeatable process and the skill keeps only the judgment, then a benchmark compares old and new. Use when improving a skill, when a skill is slow, expensive or inconsistent, or when moving a skill's steps into software.
+disable-model-invocation: true
 ---
 
 # Hybrid skill

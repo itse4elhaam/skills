@@ -1,6 +1,7 @@
 ---
 name: explainer-video
 description: Create voiced 1080p motion-graphics explainer videos from articles, reports, Postplans, or dossiers. Use when turning written analysis into a narrated MP4 with beat-synced animated scenes and captions.
+disable-model-invocation: true
 ---
 
 # Explainer video

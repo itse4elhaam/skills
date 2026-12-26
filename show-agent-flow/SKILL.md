@@ -1,6 +1,7 @@
 ---
 name: show-agent-flow
 description: Audit a codebase or agent setup's entry files, rules, skills, hooks, and prose routing. Maps the routing state machine as a state chart and reports dead routes, conflicting triggers, missing fallbacks, loops, and contradictions.
+disable-model-invocation: true
 ---
 
 # Show agent flow

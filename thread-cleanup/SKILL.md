@@ -1,6 +1,7 @@
 ---
 name: thread-cleanup
 description: Use this skill whenver the user asks to settle the thread or you conclude/stop/settle the conversation/session. Also use this whenever ~/.agents/skills/conclude-thread is used. 
+disable-model-invocation: true
 ---
 
 SKIP THIS IF NO non-git artifacts were created during the session
