@@ -1,6 +1,6 @@
 ---
 name: postplan-html-default
-description: Default to full-browser Postplan pages (impeccable + the postplan CLI) for any HTML artifact, named or implied: an HTML page, explainer, report, review, plan, dossier, comparison, prototype write-up, or visual doc, instead of T3 Code inline html_render. Also use to find or fetch an earlier Postplan.
+description: Default to full-browser Postplan pages (longread house kit + impeccable + the postplan CLI) for any HTML artifact, named or implied: an HTML page, explainer, report, audit, review, plan, dossier, comparison, prototype write-up, or visual doc, instead of T3 Code inline html_render. Also use to find or fetch an earlier Postplan.
 ---
 
 # Postplan HTML default
@@ -9,7 +9,7 @@ When the user asks for any HTML artifact (an HTML page, explainer, report, revie
 
 ## Default delivery path
 
-1. **Design with `impeccable`.** Use the `impeccable` skill (Read mode for reports, plans, reviews, and dossiers; or the mode that fits the brief) for all visual design, layout, typography, and color. Apply `unslop` to all copy. Build a page meant to be read end to end (an article, dossier or research write-up) with the `longread` skill, which carries the house reading kit.
+1. **Use the house reading kit (`longread`) by default; apply `impeccable` craft floor and `unslop`.** For any Postplan page meant to be read or reviewed (articles, reports, audits, playbooks, plans, reviews, dossiers, briefs, research write-ups), start from the `longread` skill ([longread/SKILL.md](../longread/SKILL.md)) and its pinned kit (`#FAF9F5` warm paper + dark mode, Newsreader/Inter/JetBrains Mono, structured components instead of table walls, quantitative SVGs/illustrations), then apply `impeccable` Read mode's craft floor and `unslop` to all copy. Only skip `longread` when the brief calls for a custom interactive tool, mockup board, or explicit alternate aesthetic; even then, follow `impeccable` without letting `impeccable detect`'s `cream-palette` or `overused-font` warnings replace a warm editorial palette with a generic blue-gray dashboard.
 2. **Make visuals Postplan-safe.** Postplan hosts only HTML, so local filesystem paths (`chart.png`, `/abs/path/shot.png`) break after upload.
    - Use inline SVG for quantitative charts and pre-rendered Mermaid flow diagrams, and compressed raster illustrations for conceptual visuals or editorial drawings (follow the visual standard in [longread/REFERENCE.md](../longread/REFERENCE.md)). Because Postplan blocks external `<script src>` tags, pre-render any Mermaid diagram to inline `<svg>` using Mermaid v11 `look: 'handDrawn'` Excalidraw styling (see [show-me/references/mermaid-handdrawn.md](../show-me/references/mermaid-handdrawn.md)) instead of loading Mermaid from a CDN.
    - For raster images or screenshots, either upload them to an HTTPS host and link the `https://` URL, or embed compressed `data:image/webp;base64,...` or `data:image/jpeg;base64,...` data URIs that keep the total upload under the byte limit reported by `postplan check --json`.
