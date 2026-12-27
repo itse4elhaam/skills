@@ -1,7 +1,6 @@
 ---
 name: longread
-description: "Longread: write a long-form article as a Postplan page in Elhaam's house reading style. Use when asked for a postplan or page to read, an article or write-up \"the way I like it\", or to turn research into a page to read."
-disable-model-invocation: true
+description: "Longread: build a Postplan article, report, audit, brief, plan, or dossier in Elhaam's house reading style. Use whenever producing a Postplan or HTML page meant to be read, an article or write-up \"the way I like it\", or turning research or analysis into a page."
 ---
 
 # Longread
@@ -16,7 +15,7 @@ The kit in [assets/template.html](assets/template.html) is the pinned visual wor
 
 Other skills own the rest. Follow each at its step:
 
-- `impeccable` in Read mode. The world is pinned to this kit, so skip the concept seed and world choice; the craft floor still applies.
+- `impeccable` in Read mode. The world is pinned to this kit (`#FAF9F5` warm paper, `#121215` dark mode, Newsreader/Inter/JetBrains Mono), so skip the concept seed and world choice and ignore `impeccable detect` warnings for `overused-font` (`Inter`) or `cream-palette`; the craft floor still applies.
 - `unslop` for all copy, and `twelve-hour-time` for clock times.
 - `~/.agents/skills/neon-review/SKILL.md`, only when Elhaam explicitly asks for a Neon review.
 - `postplan-html-default` for checking, uploading and updating on Postplan.
