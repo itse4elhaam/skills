@@ -16,7 +16,8 @@ Read `~/.agents/persona/PERSONA.md` first (or `/home/elhaam/personal/persona/PER
    - `facets/writing.md` for copy, proposals, docs, skills, issues, and messages
    - `facets/engineering-and-agents.md` for building, verifying, parallelising, compute, shipping, and storage
    - `facets/communication-and-decisions.md` for replies, status updates, questions, recommendations, and permission
-   - `facets/current-14d-focus.md` for what he is focused on right now
+   - `facets/current-quests.md` for his CURRENT quests (live active T3 threads right now)
+   - `facets/current-14d-focus.md` for what he is focused on this fortnight
 3. Do not load every facet upfront.
 
 ## Precedence and fallback
