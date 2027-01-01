@@ -1,0 +1,6 @@
+interface:
+  display_name: "Flow Chat"
+  short_description: "Stay in conversation while workers handle every task"
+  default_prompt: "Use $flow-chat to delegate execution while we talk through decisions."
+policy:
+  allow_implicit_invocation: true
